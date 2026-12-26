@@ -34,6 +34,9 @@ const (
 	ExitTimedOut = 124
 	ExitError    = 125
 	ExitRefused  = 123
+	// ExitDegraded is returned, by a run that was allowed to be degraded and
+	// was, when the command itself exited 0.
+	ExitDegraded = 122
 )
 
 // Result is the JSON record of one run.
@@ -57,6 +60,38 @@ type Result struct {
 	Mechanisms      map[string]Mechanism `json:"mechanisms"`
 	Notes           []string             `json:"notes,omitempty"`
 	Kernel          string               `json:"kernel"`
+	// Degraded is true when a mechanism other than cgroup ended the run not
+	// ACTIVE; DegradedMechanisms lists them. It can only happen with allow-degraded.
+	Degraded           bool     `json:"degraded"`
+	DegradedMechanisms []string `json:"degraded_mechanisms,omitempty"`
+	// ProcMask records whether the single /proc files were masked.
+	ProcMask *ProcMask `json:"proc_mask,omitempty"`
+	// RunnerSignal is the signal (SIGTERM, SIGINT, SIGHUP or SIGQUIT) the
+	// runner itself received; the sandbox was killed and cleaned up.
+	RunnerSignal string `json:"runner_signal,omitempty"`
+}
+
+// ProcMask is the evidence for masking single files in /proc.
+type ProcMask struct {
+	State  State    `json:"state"`
+	Masked int      `json:"masked"`
+	Failed []string `json:"failed,omitempty"`
+	Detail string   `json:"detail,omitempty"`
+}
+
+// markDegraded fills Degraded from the mechanisms: every mechanism other than
+// cgroup that is not ACTIVE (or has no entry) counts.
+func (r *Result) markDegraded() {
+	r.Degraded, r.DegradedMechanisms = false, nil
+	for _, n := range AllMechanisms {
+		if n == MechCgroup {
+			continue
+		}
+		if m, ok := r.Mechanisms[n]; !ok || m.State != Active {
+			r.DegradedMechanisms = append(r.DegradedMechanisms, n)
+		}
+	}
+	r.Degraded = len(r.DegradedMechanisms) > 0
 }
 
 // WriteFile writes the record as indented JSON, replacing any existing file.
@@ -70,7 +105,20 @@ func (r *Result) WriteFile(path string) error {
 
 // ShellExitCode maps the result to the exit status of the command line tool.
 func (r *Result) ShellExitCode() int {
+	code := r.shellExitCode()
+	if code == 0 && r.Degraded {
+		return ExitDegraded
+	}
+	return code
+}
+
+func (r *Result) shellExitCode() int {
 	switch {
+	case r.RunnerSignal != "":
+		if sig, ok := signalNumber(r.RunnerSignal); ok {
+			return 128 + sig
+		}
+		return ExitError
 	case r.Refused:
 		return ExitRefused
 	case r.Error != "" && r.ExitCode == nil && r.Signal == "":

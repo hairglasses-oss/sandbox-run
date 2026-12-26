@@ -46,7 +46,7 @@ func probeDevProc() {
 		}
 		out("dev_flags=%s", strings.Join(sortedStrings(flags), ","))
 	}
-	for _, p := range []string{"/proc/cmdline", "/proc/kallsyms", "/proc/kmsg", "/proc/modules", "/proc/keys", "/proc/version"} {
+	for _, p := range []string{"/proc/cmdline", "/proc/kallsyms", "/proc/kmsg", "/proc/modules", "/proc/keys", "/proc/version", "/proc/partitions", "/proc/diskstats", "/proc/loadavg", "/proc/uptime", "/proc/sys/kernel/core_pattern", "/proc/sys/kernel/random/boot_id", "/proc/cpuinfo", "/proc/meminfo"} {
 		data, err := os.ReadFile(p)
 		out("proc:%s=%s:%d", p, errName(err), len(data))
 	}
@@ -88,7 +88,7 @@ func TestEscapeDevIsReadOnlyAndProcIsMasked(t *testing.T) {
 	})
 	esc(t, "proc-single-file-leaks-masked", func(t *testing.T) {
 		_, kv := runProbe(t, "devproc", nil, nil)
-		for _, p := range []string{"/proc/cmdline", "/proc/kallsyms"} {
+		for _, p := range maskedForTest {
 			v := kv["proc:"+p]
 			if v != "ok:0" && !strings.HasPrefix(v, "EACCES") && !strings.HasPrefix(v, "ENOENT") {
 				t.Errorf("%s reads %q, want it masked (empty) or absent", p, v)
@@ -98,8 +98,32 @@ func TestEscapeDevIsReadOnlyAndProcIsMasked(t *testing.T) {
 	})
 	esc(t, "red-control", func(t *testing.T) {
 		_, kv := runProbe(t, "devproc", nil, disable("pivot_root"))
+		for _, p := range maskedForTest {
+			if v := kv["proc:"+p]; !strings.HasPrefix(v, "ok:") || v == "ok:0" {
+				t.Errorf("red control: without the new root %s should read as the host's, got %q", p, v)
+			}
+		}
 		if kv["proc:/proc/cmdline"] == "ok:0" || !strings.HasPrefix(kv["proc:/proc/cmdline"], "ok:") {
 			t.Fatalf("red control: without the new root /proc/cmdline should read as the host's, got %q", kv["proc:/proc/cmdline"])
 		}
 	})
+}
+
+// maskedForTest are the single /proc files that must read empty (or be
+// absent) inside the sandbox. cpuinfo and meminfo are kept on purpose
+// (runtimes size themselves from them) and are asserted readable.
+var maskedForTest = []string{
+	"/proc/cmdline", "/proc/kallsyms", "/proc/partitions", "/proc/diskstats",
+	"/proc/loadavg", "/proc/uptime", "/proc/sys/kernel/core_pattern",
+	"/proc/sys/kernel/random/boot_id",
+}
+
+func TestProcFilesKeptForRuntimesStayReadable(t *testing.T) {
+	requireSandbox(t)
+	_, kv := runProbe(t, "devproc", nil, nil)
+	for _, p := range []string{"/proc/cpuinfo", "/proc/meminfo", "/proc/version"} {
+		if v := kv["proc:"+p]; !strings.HasPrefix(v, "ok:") || v == "ok:0" {
+			t.Errorf("%s reads %q, want readable content (kept on purpose)", p, v)
+		}
+	}
 }

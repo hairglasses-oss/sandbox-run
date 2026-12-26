@@ -223,7 +223,7 @@ func runProbe(t *testing.T, probe string, env map[string]string, mut func(*sandb
 	if slices.Contains(p.Disable, sandbox.MechPivotRoot) || slices.Contains(p.Disable, sandbox.MechMountNS) {
 		cmd = exePath()
 	}
-	res, err := sandbox.Run(p, []string{cmd}, sandbox.Options{})
+	res, err := sandbox.Run(p, []string{cmd}, sandbox.Options{AllowDegraded: true})
 	if err != nil {
 		t.Fatalf("run %s: %v", probe, err)
 	}

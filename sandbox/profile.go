@@ -355,6 +355,28 @@ func checkDst(dst string) error {
 	return nil
 }
 
+// Weakenings lists the mechanisms, other than cgroup, that the profile takes
+// out of the required set (optional) or switches off (disable, or seccomp
+// "none"). cgroup is best effort by design and may always be optional or
+// disabled by a profile alone; any other entry weakens the sandbox and needs
+// the caller's explicit allow-degraded.
+func (p *Profile) Weakenings() []string {
+	seen := map[string]bool{}
+	for _, m := range p.Optional {
+		seen[m] = true
+	}
+	for m := range p.disabledSet() {
+		seen[m] = true
+	}
+	var out []string
+	for _, m := range AllMechanisms {
+		if seen[m] && m != MechCgroup {
+			out = append(out, m)
+		}
+	}
+	return out
+}
+
 // Active reports whether the profile leaves a mechanism switched on.
 func (p *Profile) enabled(name string) bool {
 	return !p.disabledSet()[name]

@@ -63,7 +63,7 @@ func TestFailClosed(t *testing.T) {
 		if mut != nil {
 			mut(p)
 		}
-		res, err := sandbox.Run(p, []string{"/probe"}, sandbox.Options{SimulateUnavailable: sim})
+		res, err := sandbox.Run(p, []string{"/probe"}, sandbox.Options{SimulateUnavailable: sim, AllowDegraded: true})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -114,6 +114,7 @@ func TestFailClosed(t *testing.T) {
 		if mut != nil {
 			mut(p)
 		}
+		opts.AllowDegraded = true
 		res, err := sandbox.Run(p, []string{"/probe"}, opts)
 		if err != nil {
 			t.Fatal(err)
@@ -144,6 +145,41 @@ func TestFailClosed(t *testing.T) {
 		}
 		if _, err := os.Stat(ran); err != nil {
 			t.Fatalf("the command should have run: %v", err)
+		}
+	})
+	// The child leaves one required mechanism out of its report. The refusal
+	// must come from the real run path (the final check in runChild), not from
+	// a unit test of refusalReason.
+	esc(t, "child-report-missing-a-required-mechanism-refuses", func(t *testing.T) {
+		res, ran := runFault(t, nil, sandbox.Options{FaultInject: []string{"omit:seccomp"}})
+		if !res.Refused || res.ShellExitCode() != sandbox.ExitRefused {
+			t.Fatalf("refused=%v exit=%d, want a refusal; seccomp=%+v", res.Refused, res.ShellExitCode(), res.Mechanisms[sandbox.MechSeccomp])
+		}
+		if !strings.Contains(res.RefusedReason, "seccomp") || !strings.Contains(res.RefusedReason, "no evidence") {
+			t.Fatalf("reason %q does not name the mechanism with missing evidence", res.RefusedReason)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the command ran although a required mechanism had no evidence")
+		}
+		stoppedBy(t, "fail-closed refusal on missing evidence (the real run path)")
+	})
+	esc(t, "proc-mask-failure-is-a-recorded-state", func(t *testing.T) {
+		res, ran := runFault(t, nil, sandbox.Options{FaultInject: []string{"procmask"}})
+		if res.Refused {
+			t.Fatalf("refused: %s", res.RefusedReason)
+		}
+		pm := res.ProcMask
+		if pm == nil || pm.State != sandbox.Unavailable || len(pm.Failed) == 0 || pm.Masked != 0 {
+			t.Fatalf("proc_mask = %+v, want UNAVAILABLE with the failed names", pm)
+		}
+		if _, err := os.Stat(ran); err != nil {
+			t.Fatalf("a mask failure is information, not a refusal; the command should have run: %v", err)
+		}
+	})
+	esc(t, "proc-mask-state-is-active-when-masking-works", func(t *testing.T) {
+		res, _ := runFault(t, nil, sandbox.Options{})
+		if pm := res.ProcMask; pm == nil || pm.State != sandbox.Active || pm.Masked < 8 || len(pm.Failed) != 0 {
+			t.Fatalf("proc_mask = %+v", pm)
 		}
 	})
 	esc(t, "rlimit-rejected-by-the-kernel-refuses", func(t *testing.T) {

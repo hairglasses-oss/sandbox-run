@@ -5,7 +5,7 @@ on a stock Linux kernel, without root. It is a Go command and a Go package
 (`github.com/hairglasses-studio/sandbox-run/sandbox`) that use only the
 standard library and `golang.org/x/sys/unix`.
 
-It is small on purpose: about 2,600 lines of library code, one mechanism per
+It is small on purpose: about 2,700 lines of library code, one mechanism per
 file, every claim backed by a test that tries to break out and a red control
 that proves the test can fail.
 
@@ -55,9 +55,22 @@ mkdir -p work
 
 `check` applies every mechanism and prints what is active, without running a
 command. `--work` must be an absolute path; it is the only writable place that
-survives the run (it appears at `/work`). Exit status of `run` is the command's
-own, 128+N if it died of signal N, 124 for a timeout, 123 for a refusal (a
-required mechanism is not active), 125 for a usage or internal error.
+survives the run (it appears at `/work`).
+
+Exit status of `run`, by who produces it:
+
+| Code | From | Meaning |
+|---|---|---|
+| the command's own status | the command | it ran and exited |
+| 128+N | the command | the command died of signal N (the sandbox's seccomp kill is SIGSYS, 159) |
+| 122 | the runner | `--allow-degraded` was given, a mechanism other than `cgroup` was not ACTIVE, and the command itself exited 0 |
+| 123 | the runner | refused: a required mechanism is not ACTIVE, or the profile weakens isolation without `--allow-degraded` |
+| 124 | the runner | timed out |
+| 125 | the runner | usage or internal error |
+| 129, 130, 131, 143 | the runner | the runner itself received SIGHUP, SIGINT, SIGQUIT or SIGTERM: it killed the sandbox, removed its root directory and exited 128 plus the signal; `runner_signal` in the result names it |
+
+A run in which the command also failed keeps the command's code: 122 is only
+ever used in place of 0.
 
 ## How it works
 
@@ -181,17 +194,34 @@ optional except `version`.
 | `optional` | mechanisms taken out of the default required set: the run goes ahead without them when they are not ACTIVE; a mechanism cannot be both required and optional; `output_cap` and `timeout_kill` cannot be optional | `["cgroup"]` is optional by default |
 | `disable` | mechanisms to switch off on purpose (a diagnostic and the red controls use it); a disabled mechanism leaves the required set; a mechanism cannot be both required and disabled; `output_cap` and `timeout_kill` cannot be disabled | none |
 
+**What a profile can weaken on its own, and what needs a flag.**
+
+| Field or flag | `cgroup` | any other mechanism (and `seccomp: "none"`) |
+|---|---|---|
+| `required` | adds it to the required set | adds it to the required set (a profile can only make a run stricter this way) |
+| `optional` | allowed; the run is quiet | refused before anything runs (exit 123) unless the caller passes `--allow-degraded` |
+| `disable`, `--disable` | allowed; the run is quiet | refused before anything runs (exit 123) unless the caller passes `--allow-degraded` |
+
+So a profile file alone can weaken `cgroup` and nothing else. With
+`--allow-degraded` (library: `Options.AllowDegraded`), a run in which any
+mechanism other than `cgroup` ends not ACTIVE is **degraded**: the result
+record has `"degraded": true` and `degraded_mechanisms`, stderr gets one
+`sandbox-run: warning: degraded: MECHANISM is STATE (reason)` line per
+mechanism, and the exit status is 122 when the command itself exited 0 (the
+command's own non-zero status is kept). A caller that only checks the exit
+code therefore cannot mistake a degraded run for a fully isolated one.
+
 **Required, optional and disabled.** The default required set is every
 mechanism except `cgroup`. `required` can only add to it, so `"required": []`
-or a short list does not switch isolation off: it used to, and a run with no
-namespaces could succeed in silence. To go ahead without a mechanism that this
-kernel lacks, name it in `optional`; to switch one off, name it in `disable`.
-Either way, a successful run in which any mechanism is not ACTIVE (including
-`cgroup`, which is UNAVAILABLE on most hosts) prints one
-`sandbox-run: warning: MECHANISM is STATE (reason)` line per mechanism on
-stderr. A required mechanism for which the child reported no evidence at all is
-treated as UNAVAILABLE and the run is refused. `sandbox-run check` exits 123
-when a mechanism is refused or has no evidence (UNKNOWN).
+or a short list does not switch isolation off. A required mechanism for which
+the child reported no evidence at all is treated as UNAVAILABLE and the run is
+refused (`TestFailClosed/child-report-missing-a-required-mechanism-refuses`
+drives this through the real run path). `cgroup` being UNAVAILABLE is not a
+warning: it is the normal state of a host without a delegated cgroup, it is
+in the result record, and a default run adds nothing to stderr
+(`TestDefaultRunAddsNothingToStderr`). `sandbox-run check` exits 123 when a
+mechanism is refused or has no evidence (UNKNOWN), and 122 when
+`--allow-degraded` made it degraded.
 
 The environment is **not inherited**. The command sees only
 `PATH=/usr/local/bin:/usr/bin:/bin`, `HOME=/work`, `TMPDIR=/tmp`, `LANG=C`, the
@@ -233,7 +263,7 @@ identity or "seccomp mode 2 reads back".
 | Caller's secrets | environment variables leaking in | allowlist environment | `TestEscapeEnvironmentLeak` | what you put in `env.allow` or `env.set` |
 | Privilege | setuid or file-capability escalation | `no_new_privs`, `drop_caps` | `TestEscapeNoNewPrivsBlocksCapabilityRegain` | none for this vector |
 | The caller | a sandbox that silently is not one | fail-closed required set (default set always required), read-back evidence, real-failure tests | `TestFailClosed`, `TestBaselineInsideView`, `TestRequiredCanOnlyAdd` | the evidence is only as good as the read-backs |
-| The caller | a runner killed by SIGTERM, SIGINT or SIGHUP leaving state behind | signal handler kills the sandbox and removes its root directory | `TestTerminationSignalsCleanUp` | SIGKILL cannot be handled: the sandbox still dies (parent-death signal) but an empty `sandbox-run-root-*` directory stays in the temporary directory |
+| The caller | a runner killed by SIGTERM, SIGINT, SIGHUP or SIGQUIT leaving state behind | signal handler kills the sandbox, removes its root directory and exits 128+N (143, 130, 129, 131) | `TestTerminationSignalsCleanUp` | SIGKILL cannot be handled: the sandbox still dies (parent-death signal) but an empty `sandbox-run-root-*` directory stays in the temporary directory |
 
 ## Escape suite and results
 
@@ -275,7 +305,7 @@ requires Go 1.24, and that toolchain was not available here to test with.
 | `TestKnownLimitSharedMemoryEscapesRlimitData` | `rlimits` alone do **not** cap shared memory (documented limit); `cgroup` does | PASS (asserts the limit: 160 MB touched under 96 MB) | SKIP: no delegated cgroup here, so the capped case cannot be shown |
 | `TestBaselineInsideView`, `TestFailClosed` (7 cases, including a real `seccomp(2)` rejection and a real `setrlimit` failure) | fail-closed set | PASS | n/a |
 
-Final count on this host: `escape suite: run=48 skipped=1 failed=0`.
+Final count on this host: `escape suite: run=51 skipped=1 failed=0`.
 Mechanisms on this host: all ACTIVE except `cgroup` (UNAVAILABLE: no controller
 is delegated, so memory and process limits are rlimits only).
 
@@ -291,8 +321,11 @@ message that the runner forbids unprivileged user namespaces.
 --work W -- /usr/bin/true` as 31 fresh processes after one warm-up and prints
 the median, p90, min and max of the wall-clock time from the shell's point of
 view, so it includes the namespaces, the root, seccomp, the exec and the
-teardown. On the host above (32 hardware threads, 1-minute load average about
-11.8 from other work, so a quiet host would likely do better), two runs gave:
+teardown. The figure depends on host load: on the host above (32 hardware
+threads, 1-minute load average about 11.8 from other work) two runs gave the
+numbers below, and an independent check at a load average of about 50 measured
+a median near 29 ms, with no difference between builds. A quiet host would
+likely do better:
 
 | Run | n | median | p90 | min | max |
 |---|---|---|---|---|---|
@@ -329,10 +362,26 @@ benchmark of throughput or of overhead on a real workload.
   process's groups in the kernel's eyes: they show up as the overflow id 65534
   (`nogroup`) inside, and a file readable only through a group still passes
   the permission check. Do not bind a tree that is readable only by group.
-- **Host paths in `/proc`.** `/proc/self/mountinfo` and `/proc/self/cgroup`
-  still show host paths (the bind sources, the cgroup path), and
-  `/proc/version`, `/proc/cpuinfo` and friends are readable. Only the single
-  files listed under "How it works" are masked.
+- **What `/proc` shows.** A fresh procfs is mounted in the sandbox's PID
+  namespace, and these single files are masked (bound to `/dev/null`, so they
+  read empty): `cmdline`, `kallsyms`, `kcore`, `kmsg`, `keys`, `key-users`,
+  `modules`, `iomem`, `ioports`, `timer_list`, `sched_debug`, `latency_stats`,
+  `vmallocinfo`, `slabinfo`, `config.gz`, `sysrq-trigger`, `partitions`,
+  `diskstats`, `loadavg`, `uptime`, `sys/kernel/core_pattern` and
+  `sys/kernel/random/boot_id` (a stable host fingerprint). If a mask cannot be
+  applied the result record has `proc_mask` with state UNAVAILABLE and the
+  names, and stderr gets a `warning: proc_mask` line; the run still goes ahead
+  because the files are information, not a way out. What stays readable, and
+  why: `/proc/self/mountinfo`, `/proc/self/mountstats`, `/proc/self/cgroup`
+  and `/proc/mounts` (a symlink into `/proc/self`) show host paths, and cannot
+  be masked with one bind mount because they are per process; `/proc/version`,
+  `/proc/cpuinfo` and `/proc/meminfo` show the kernel and the machine, and are
+  kept because language runtimes size themselves from them (a test asserts the
+  last three stay readable); `/proc/net`, `/proc/sys` (other than the two
+  files above) and the per-process directories of the sandbox's own PID
+  namespace are the sandbox's own view. `TestCommonToolsStillRun` and
+  `TestGoTestRunsInsideTheSandbox` show that ls, id, find, stat, date, sort,
+  cat, sh, git and `go test` still run with these masks.
 - **Symlinks in the work directory.** A symlink created inside `/work`
   resolves on the *host* afterwards, where its target is whatever the host path
   says. A host program that reads the work directory after the run must not

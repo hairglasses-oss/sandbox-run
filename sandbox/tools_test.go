@@ -2,6 +2,7 @@ package sandbox_test
 
 import (
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/hairglasses-studio/sandbox-run/sandbox"
@@ -22,6 +23,9 @@ func TestCommonToolsStillRun(t *testing.T) {
 		{"/usr/bin/sort", "/dev/null"},
 		{"/usr/bin/cat", "/proc/self/status"},
 		{"/usr/bin/sh", "-c", "echo a | sort | cat >/work/out && cat /work/out"},
+		{"/usr/bin/git", "--version"},
+		{"/usr/bin/sh", "-c", "cd /work && git init -q r && cd r && git status --short && echo ok"},
+		{"/usr/bin/go", "version"},
 	}
 	ran := 0
 	for _, argv := range cases {
@@ -44,5 +48,39 @@ func TestCommonToolsStillRun(t *testing.T) {
 	}
 	if ran == 0 {
 		skipf(t, "none of the common tools is installed under /usr/bin")
+	}
+}
+
+// TestGoTestRunsInsideTheSandbox runs "go test" on a one-test module. Go is
+// the heaviest everyday tool (many threads, a build cache), so this is the
+// strictest check that the masked /proc files and the deny-list leave real
+// toolchains working.
+func TestGoTestRunsInsideTheSandbox(t *testing.T) {
+	requireSandbox(t)
+	if _, err := os.Stat("/usr/bin/go"); err != nil {
+		skipf(t, "no /usr/bin/go on this host")
+	}
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"go.mod":    "module probe\n\ngo 1.21\n",
+		"x_test.go": "package probe\n\nimport \"testing\"\n\nfunc TestX(t *testing.T) {}\n",
+	} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	p := &sandbox.Profile{
+		Version: 1, WorkDir: dir, TimeoutMS: 120000,
+		Limits: sandbox.Limits{CPUSeconds: 200, MemoryBytes: 2 << 30, MaxProcesses: 2048, TmpBytes: 512 << 20},
+		Env: sandbox.EnvPolicy{Set: map[string]string{
+			"GOCACHE": "/tmp/gocache", "GOPATH": "/tmp/gopath", "GOTOOLCHAIN": "local", "GOFLAGS": "-mod=mod", "GOTMPDIR": "/tmp",
+		}},
+	}
+	res, err := sandbox.Run(p, []string{"/usr/bin/sh", "-c", "cd /work && go test ./..."}, sandbox.Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Refused || res.Error != "" || res.Signal != "" || res.ExitCode == nil || *res.ExitCode != 0 {
+		t.Fatalf("refused=%q error=%q signal=%q exit=%v\nstdout %.300s\nstderr %.600s", res.RefusedReason, res.Error, res.Signal, deref(res.ExitCode), res.Stdout, res.Stderr)
 	}
 }

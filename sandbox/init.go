@@ -46,6 +46,7 @@ type childReport struct {
 	Notes      []string             `json:"notes,omitempty"`
 	Error      string               `json:"error,omitempty"`
 	ExecError  string               `json:"exec_error,omitempty"`
+	ProcMask   *ProcMask            `json:"proc_mask,omitempty"`
 }
 
 // MaybeRunInit must be the first call of main (and of TestMain). When the
@@ -132,7 +133,7 @@ func childMain() int {
 	default:
 		rr, err := buildRoot(rootSpec{
 			NewRoot: cfg.RootDir, WorkDir: p.WorkDir, ROBinds: p.ROBinds,
-			Extra: p.ExtraROBinds, TmpBytes: p.Limits.TmpBytes, OwnPIDNS: nsActive(MechPIDNS),
+			Extra: p.ExtraROBinds, TmpBytes: p.Limits.TmpBytes, OwnPIDNS: nsActive(MechPIDNS), MaskSource: maskSource(inject),
 		})
 		if err == nil {
 			err = verifyRoot(rr.ProcOK)
@@ -142,6 +143,7 @@ func childMain() int {
 			break
 		}
 		pivoted = true
+		rep.ProcMask = rr.procMaskState()
 		rep.Notes = append(rep.Notes, rr.Notes...)
 		if len(rr.Skipped) > 0 {
 			rep.Notes = append(rep.Notes, "read-only binds skipped: "+strings.Join(rr.Skipped, ", "))
@@ -228,6 +230,11 @@ func childMain() int {
 		}
 	}
 
+	for n := range inject {
+		if name, ok := strings.CutPrefix(n, "omit:"); ok {
+			delete(rep.Mechanisms, name)
+		}
+	}
 	if err := enc.Encode(rep); err != nil {
 		return 125
 	}

@@ -32,12 +32,16 @@ type rootSpec struct {
 	TmpBytes uint64
 	// OwnPIDNS is true when the sandbox is in a PID namespace of its own.
 	OwnPIDNS bool
+	// MaskSource replaces /dev/null as the file bound over the masked /proc
+	// files. It exists so a test can make masking fail for real.
+	MaskSource string
 }
 
 // rootReport is what buildRoot tells the caller for the result record.
 type rootReport struct {
 	Binds   int
 	Masked  int
+	Failed  []string
 	ProcOK  bool
 	DevOK   bool
 	Skipped []string
@@ -221,7 +225,11 @@ func buildRoot(s rootSpec) (*rootReport, error) {
 	}
 
 	if rep.ProcOK {
-		maskProc(procDir, rep)
+		src := "/dev/null"
+		if s.MaskSource != "" {
+			src = s.MaskSource
+		}
+		maskProc(procDir, rep, src)
 	}
 	if err := buildDev(filepath.Join(s.NewRoot, "dev"), rep); err != nil {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("minimal /dev incomplete: %v", err))
@@ -284,33 +292,59 @@ func buildDev(dev string, rep *rootReport) error {
 	return nil
 }
 
-// maskedProcFiles are single files in /proc that describe the host kernel and
-// are of no use to a code-execution sandbox. Each is covered by a bind mount
-// of /dev/null. /proc/self/mountinfo and /proc/self/cgroup stay visible and
-// still show host paths; the README says so.
+// maskedProcFiles are single files in /proc that describe the host kernel or
+// the host machine and are of no use to a code-execution sandbox. Each is
+// covered by a bind mount of /dev/null. Files that are per-process
+// (/proc/self/mountinfo, mountstats, cgroup, and /proc/mounts, which is a
+// symlink into /proc/self) cannot be masked with one mount and stay visible;
+// the README lists exactly what stays readable and why.
 var maskedProcFiles = []string{
 	"cmdline", "kallsyms", "kcore", "kmsg", "keys", "key-users", "modules",
 	"iomem", "ioports", "timer_list", "sched_debug", "latency_stats",
 	"vmallocinfo", "slabinfo", "config.gz", "sysrq-trigger",
+	"partitions", "diskstats", "loadavg", "uptime",
+	"sys/kernel/core_pattern", "sys/kernel/random/boot_id",
 }
 
-// maskProc covers the files above that exist, and returns how many it masked.
-// A failure to mask one file is a note, not a fatal error: the file is
-// information, not a way out.
-func maskProc(procDir string, rep *rootReport) {
+// maskProc covers the files above that exist. A failure to mask one file is
+// not fatal (the file is information, not a way out) but it is recorded: the
+// names go in rep.Failed and become the proc_mask state and a warning.
+func maskProc(procDir string, rep *rootReport, src string) {
 	masked := 0
 	for _, name := range maskedProcFiles {
 		target := filepath.Join(procDir, name)
 		if _, err := os.Lstat(target); err != nil {
 			continue
 		}
-		if err := unix.Mount("/dev/null", target, "", unix.MS_BIND, ""); err != nil {
+		if err := unix.Mount(src, target, "", unix.MS_BIND, ""); err != nil {
+			rep.Failed = append(rep.Failed, name)
 			rep.Notes = append(rep.Notes, fmt.Sprintf("could not mask /proc/%s: %v", name, err))
 			continue
 		}
 		masked++
 	}
 	rep.Masked = masked
+}
+
+// maskSource is "" (use /dev/null) unless the fault "procmask" asks for a
+// source the kernel cannot bind, so that every mask attempt really fails.
+func maskSource(inject map[string]bool) string {
+	if inject["procmask"] {
+		return "/nonexistent-mask-source"
+	}
+	return ""
+}
+
+// procMaskState turns the outcome of maskProc into the recorded state.
+func (r *rootReport) procMaskState() *ProcMask {
+	if !r.ProcOK {
+		return &ProcMask{State: Unavailable, Detail: "no /proc in the sandbox"}
+	}
+	if len(r.Failed) > 0 {
+		return &ProcMask{State: Unavailable, Masked: r.Masked, Failed: r.Failed,
+			Detail: fmt.Sprintf("%d of %d files could not be masked", len(r.Failed), len(r.Failed)+r.Masked)}
+	}
+	return &ProcMask{State: Active, Masked: r.Masked, Detail: "single host-describing files are bound to /dev/null"}
 }
 
 // verifyRoot reads back that the root is a read-only tmpfs.

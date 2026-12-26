@@ -20,12 +20,22 @@ func main() {
 
 const usage = `usage:
   sandbox-run run   [--profile FILE] [--work DIR] [--result FILE] [--timeout-ms N]
-                    [--network none|loopback-only] [--disable MECHANISM]... -- COMMAND [ARG]...
-  sandbox-run check [--profile FILE] [--work DIR] [--json]
+                    [--network none|loopback-only] [--disable MECHANISM]... [--allow-degraded]
+                    -- COMMAND [ARG]...
+  sandbox-run check [--profile FILE] [--work DIR] [--json] [--allow-degraded]
   sandbox-run example
 
-exit status of run: the command's own status; 128+N if it died of signal N;
-124 timed out; 123 refused (a required mechanism is not active); 125 error.
+exit status of run:
+  from the command: its own status, or 128+N if it died of signal N
+  from the runner:  124 timed out; 123 refused (a required mechanism is not
+                    active, or the profile weakens isolation without
+                    --allow-degraded); 122 ran degraded (--allow-degraded,
+                    a mechanism other than cgroup was not active, and the
+                    command itself exited 0); 125 error; 128+N if the runner
+                    itself received SIGTERM, SIGINT, SIGHUP or SIGQUIT (N is
+                    15, 2, 1 or 3): the sandbox was killed and cleaned up
+Only cgroup may be weakened by a profile alone. Listing any other mechanism in
+"optional" or "disable" (or seccomp "none", or --disable) needs --allow-degraded.
 `
 
 type listFlag []string
@@ -78,7 +88,8 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	timeout := fs.Int64("timeout-ms", 0, "wall-clock timeout in milliseconds (overrides the profile)")
 	network := fs.String("network", "", "none or loopback-only (overrides the profile)")
 	var disable listFlag
-	fs.Var(&disable, "disable", "switch a mechanism off (diagnostic; repeatable)")
+	fs.Var(&disable, "disable", "switch a mechanism off (diagnostic; repeatable; needs --allow-degraded unless it is cgroup)")
+	allow := fs.Bool("allow-degraded", false, "allow a profile or --disable to weaken any mechanism other than cgroup; the run is then marked degraded and exits 122 if the command succeeded")
 	if err := fs.Parse(args); err != nil {
 		return sandbox.ExitError
 	}
@@ -100,7 +111,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	}
 	p.Disable = append(p.Disable, disable...)
 
-	res, err := sandbox.Run(p, cmd, sandbox.Options{})
+	res, err := sandbox.Run(p, cmd, sandbox.Options{AllowDegraded: *allow})
 	if err != nil {
 		fmt.Fprintln(stderr, "sandbox-run:", err)
 		return sandbox.ExitError
@@ -122,25 +133,28 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sandbox-run: timed out")
 	}
 	if !res.Refused {
-		for _, line := range degradedLines(res) {
+		for _, line := range warningLines(res) {
 			fmt.Fprintln(stderr, line)
 		}
 	}
 	return res.ShellExitCode()
 }
 
-// degradedLines returns one warning per mechanism that is not ACTIVE, so that
-// a run which went ahead with less isolation than the full set says so.
-func degradedLines(res *sandbox.Result) []string {
+// warningLines returns one warning per way the run was weaker than the full
+// default: each degraded mechanism (never cgroup, which is best effort and is
+// already in the result record), and a failed /proc mask. A default run on a
+// host that supports everything adds nothing to stderr.
+func warningLines(res *sandbox.Result) []string {
 	var lines []string
-	for _, n := range sandbox.AllMechanisms {
-		m, ok := res.Mechanisms[n]
-		switch {
-		case !ok:
-			lines = append(lines, fmt.Sprintf("sandbox-run: warning: %s is UNKNOWN (no evidence was collected)", n))
-		case m.State != sandbox.Active:
-			lines = append(lines, fmt.Sprintf("sandbox-run: warning: %s is %s (%s)", n, m.State, m.Detail))
+	for _, n := range res.DegradedMechanisms {
+		if m, ok := res.Mechanisms[n]; ok {
+			lines = append(lines, fmt.Sprintf("sandbox-run: warning: degraded: %s is %s (%s)", n, m.State, m.Detail))
+		} else {
+			lines = append(lines, fmt.Sprintf("sandbox-run: warning: degraded: %s is UNKNOWN (no evidence was collected)", n))
 		}
+	}
+	if pm := res.ProcMask; pm != nil && pm.State != sandbox.Active {
+		lines = append(lines, fmt.Sprintf("sandbox-run: warning: proc_mask is %s (%s: %s)", pm.State, pm.Detail, strings.Join(pm.Failed, ", ")))
 	}
 	return lines
 }
@@ -162,6 +176,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	profile := fs.String("profile", "", "profile file (JSON)")
 	work := fs.String("work", "", "work directory (default: a temporary one)")
 	asJSON := fs.Bool("json", false, "print the full result record as JSON")
+	allow := fs.Bool("allow-degraded", false, "allow a profile to weaken any mechanism other than cgroup")
 	if err := fs.Parse(args); err != nil {
 		return sandbox.ExitError
 	}
@@ -179,7 +194,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sandbox-run:", err)
 		return sandbox.ExitError
 	}
-	res, err := sandbox.Run(p, nil, sandbox.Options{DryRun: true})
+	res, err := sandbox.Run(p, nil, sandbox.Options{DryRun: true, AllowDegraded: *allow})
 	if err != nil {
 		fmt.Fprintln(stderr, "sandbox-run:", err)
 		return sandbox.ExitError
@@ -219,6 +234,10 @@ func checkExit(res *sandbox.Result, stderr io.Writer) int {
 	if unknown := unknownMechanisms(res); len(unknown) > 0 {
 		fmt.Fprintf(stderr, "sandbox-run: no evidence was collected for %s; treating them as not active\n", strings.Join(unknown, ", "))
 		return sandbox.ExitRefused
+	}
+	if res.Degraded {
+		fmt.Fprintf(stderr, "sandbox-run: degraded: %s not active\n", strings.Join(res.DegradedMechanisms, ", "))
+		return sandbox.ExitDegraded
 	}
 	return 0
 }

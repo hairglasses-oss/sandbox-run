@@ -85,12 +85,16 @@ type interruptWatcher struct {
 
 func watchSignals() *interruptWatcher {
 	w := &interruptWatcher{ch: make(chan os.Signal, 4), quit: make(chan struct{})}
-	signal.Notify(w.ch, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP)
+	signal.Notify(w.ch, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
 	go func() {
 		for {
 			select {
 			case s := <-w.ch:
-				w.sig.Store(s.String())
+				if sg, ok := s.(syscall.Signal); ok {
+					w.sig.Store(signalName(sg))
+				} else {
+					w.sig.Store(s.String())
+				}
 				if k := w.cur.Load(); k != nil {
 					k.killAll()
 				}

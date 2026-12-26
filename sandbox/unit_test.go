@@ -315,3 +315,55 @@ func TestMissingEvidenceRefuses(t *testing.T) {
 		t.Fatalf("all required ACTIVE must not refuse: %q", r)
 	}
 }
+
+func TestWeakeningsOnlyCgroupIsFree(t *testing.T) {
+	dir := t.TempDir()
+	cases := []struct {
+		name string
+		p    Profile
+		want []string
+	}{
+		{"none", Profile{Version: 1, WorkDir: dir}, nil},
+		{"cgroup optional", Profile{Version: 1, WorkDir: dir, Optional: []string{MechCgroup}}, nil},
+		{"cgroup disabled", Profile{Version: 1, WorkDir: dir, Disable: []string{MechCgroup}}, nil},
+		{"required only adds", Profile{Version: 1, WorkDir: dir, Required: []string{MechCgroup}}, nil},
+		{"seccomp none", Profile{Version: 1, WorkDir: dir, Seccomp: SeccompNone}, []string{MechSeccomp}},
+		{"optional and disable", Profile{Version: 1, WorkDir: dir, Optional: []string{MechNetNS, MechCgroup}, Disable: []string{MechPivotRoot, MechNetNS}}, []string{MechNetNS, MechPivotRoot}},
+	}
+	for _, c := range cases {
+		got := c.p.WithDefaults().Weakenings()
+		if strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("%s: Weakenings = %v, want %v", c.name, got, c.want)
+		}
+	}
+	for _, m := range AllMechanisms {
+		if m == MechCgroup || m == MechOutputCap || m == MechTimeoutKill {
+			continue
+		}
+		res, err := Run((&Profile{Version: 1, WorkDir: dir, Optional: []string{m}}), []string{"/bin/true"}, Options{})
+		if err != nil || !res.Refused || res.ShellExitCode() != ExitRefused || res.Command == nil {
+			t.Errorf("optional %s without AllowDegraded: err=%v res=%+v, want a refusal", m, err, res)
+		}
+	}
+}
+
+func TestDegradedExitCode(t *testing.T) {
+	zero, one := 0, 1
+	r := &Result{ExitCode: &zero, Degraded: true}
+	if r.ShellExitCode() != ExitDegraded {
+		t.Errorf("degraded success = %d, want %d", r.ShellExitCode(), ExitDegraded)
+	}
+	r.ExitCode = &one
+	if r.ShellExitCode() != 1 {
+		t.Errorf("degraded failure = %d, want the command's 1", r.ShellExitCode())
+	}
+	r = &Result{RunnerSignal: "SIGQUIT", Signal: "SIGKILL"}
+	if r.ShellExitCode() != 131 {
+		t.Errorf("runner SIGQUIT = %d, want 131", r.ShellExitCode())
+	}
+	for sig, want := range map[string]int{"SIGTERM": 143, "SIGINT": 130, "SIGHUP": 129} {
+		if got := (&Result{RunnerSignal: sig}).ShellExitCode(); got != want {
+			t.Errorf("runner %s = %d, want %d", sig, got, want)
+		}
+	}
+}

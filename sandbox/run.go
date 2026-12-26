@@ -30,6 +30,11 @@ type Options struct {
 	// DryRun applies every mechanism, reports the evidence and stops before
 	// the command would run. Used by "sandbox-run check".
 	DryRun bool
+	// AllowDegraded lets a profile weaken the sandbox: list a mechanism other
+	// than cgroup in optional or disable, or set seccomp to none. Without it
+	// such a profile is refused before anything runs. A run that then ends
+	// with such a mechanism not ACTIVE is marked degraded.
+	AllowDegraded bool
 }
 
 const setupTimeout = 15 * time.Second
@@ -63,6 +68,12 @@ func Run(profile *Profile, argv []string, opts Options) (*Result, error) {
 	res := &Result{
 		Schema: ResultSchema, Profile: p.Name, Command: argv, DryRun: opts.DryRun,
 		Mechanisms: map[string]Mechanism{}, Kernel: kernelRelease(),
+	}
+	if weak := p.Weakenings(); len(weak) > 0 && !opts.AllowDegraded {
+		res.Refused = true
+		res.RefusedReason = "profile weakens isolation (optional, disable or seccomp none for " + strings.Join(weak, ", ") +
+			"); only cgroup may be weakened by a profile alone, anything else needs the caller's allow-degraded"
+		return res, nil
 	}
 	sim := map[string]bool{}
 	for _, n := range opts.SimulateUnavailable {
@@ -119,12 +130,19 @@ func Run(profile *Profile, argv []string, opts Options) (*Result, error) {
 		SimulateUnavailable: opts.SimulateUnavailable, FaultInject: opts.FaultInject, DryRun: opts.DryRun,
 	}
 	if s := w.hit(); s != "" {
+		res.RunnerSignal = s
 		res.Error = "interrupted by " + s + " before the sandbox started"
 		return res, nil
 	}
 	runChild(p, &cfg, flags, cg, res, opts.DryRun, w)
-	if s := w.hit(); s != "" && res.Error == "" {
-		res.Error = "interrupted by " + s + "; the sandbox was killed and cleaned up"
+	if s := w.hit(); s != "" {
+		res.RunnerSignal = s
+		if res.Error == "" {
+			res.Error = "interrupted by " + s + "; the sandbox was killed and cleaned up"
+		}
+	}
+	if !res.Refused && res.Error == "" {
+		res.markDegraded()
 	}
 	return res, nil
 }
@@ -265,6 +283,7 @@ func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res
 	for _, n := range sl.rep.Notes {
 		res.note("%s", n)
 	}
+	res.ProcMask = sl.rep.ProcMask
 
 	if cg != nil {
 		if err := cg.attach(cmd.Process.Pid); err != nil {

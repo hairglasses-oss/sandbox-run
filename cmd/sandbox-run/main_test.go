@@ -31,8 +31,12 @@ func invoke(t *testing.T, args ...string) (code int, stdout, stderr string) {
 func requireUsable(t *testing.T) {
 	t.Helper()
 	code, out, errOut := invoke(t, "check")
-	if code != 0 {
+	switch code {
+	case 0:
+	case sandbox.ExitRefused:
 		t.Skipf("the default sandbox cannot be established on this kernel without root (exit %d): %s%s", code, out, errOut)
+	default:
+		t.Fatalf("check exited %d on the default profile, want 0 or %d: %s%s", code, sandbox.ExitRefused, out, errOut)
 	}
 }
 
@@ -137,18 +141,132 @@ func TestCheckExitIsRefusedWhenEvidenceIsMissing(t *testing.T) {
 	}
 }
 
-func TestDegradedRunSaysSo(t *testing.T) {
+// resultOf runs the CLI with --result and returns its code and the record.
+func resultOf(t *testing.T, args ...string) (int, string, sandbox.Result) {
+	t.Helper()
+	res := filepath.Join(t.TempDir(), "r.json")
+	code, _, errOut := invoke(t, append([]string{"run", "--result", res}, args...)...)
+	var r sandbox.Result
+	if data, err := os.ReadFile(res); err == nil {
+		if err := json.Unmarshal(data, &r); err != nil {
+			t.Fatalf("result record: %v", err)
+		}
+	}
+	return code, errOut, r
+}
+
+// A profile alone may weaken cgroup and nothing else. Every other mechanism
+// that a profile lists in optional or disable, or that --disable names, or
+// seccomp "none", is refused (123) before anything runs.
+func TestWeakeningNeedsAllowDegraded(t *testing.T) {
 	requireUsable(t)
 	need(t, "/usr/bin/true")
-	code, _, errOut := invoke(t, "run", "--work", t.TempDir(), "--disable", "seccomp", "--", "/usr/bin/true")
-	if code != 0 {
-		t.Fatalf("exit %d (stderr %q)", code, errOut)
+	for _, m := range sandbox.AllMechanisms {
+		if m == sandbox.MechCgroup || m == sandbox.MechOutputCap || m == sandbox.MechTimeoutKill {
+			continue
+		}
+		for _, field := range []string{"optional", "disable"} {
+			t.Run(field+"-"+m, func(t *testing.T) {
+				dir := t.TempDir()
+				prof := filepath.Join(dir, "p.json")
+				marker := filepath.Join(dir, "ran")
+				os.WriteFile(prof, []byte(`{"version":1,"`+field+`":["`+m+`"]}`), 0o644)
+				code, errOut, r := resultOf(t, "--profile", prof, "--work", dir, "--", "/usr/bin/touch", "/work/ran")
+				if code != sandbox.ExitRefused || !r.Refused || !strings.Contains(r.RefusedReason, m) {
+					t.Fatalf("exit %d refused=%v reason=%q stderr=%q; want a refusal naming %s", code, r.Refused, r.RefusedReason, errOut, m)
+				}
+				if _, err := os.Stat(marker); err == nil {
+					t.Fatal("the command ran")
+				}
+			})
+		}
+		t.Run("flag-disable-"+m, func(t *testing.T) {
+			dir := t.TempDir()
+			code, _, _ := resultOf(t, "--work", dir, "--disable", m, "--", "/usr/bin/touch", "/work/ran")
+			if code != sandbox.ExitRefused {
+				t.Fatalf("--disable %s without --allow-degraded: exit %d, want %d", m, code, sandbox.ExitRefused)
+			}
+		})
 	}
-	if n := strings.Count(errOut, "warning: seccomp is DISABLED"); n != 1 {
-		t.Fatalf("want exactly one warning line for seccomp, got %d in %q", n, errOut)
+	t.Run("seccomp-none", func(t *testing.T) {
+		dir := t.TempDir()
+		prof := filepath.Join(dir, "p.json")
+		os.WriteFile(prof, []byte(`{"version":1,"seccomp":"none"}`), 0o644)
+		if code, _, r := resultOf(t, "--profile", prof, "--work", dir, "--", "/usr/bin/true"); code != sandbox.ExitRefused || !r.Refused {
+			t.Fatalf("exit %d refused=%v", code, r.Refused)
+		}
+	})
+}
+
+// With --allow-degraded the run goes ahead, the record says degraded and
+// lists the mechanisms, the exit code is 122 when the command itself
+// succeeded, and the command's own non-zero code is kept.
+func TestAllowDegradedRunsAndSaysSo(t *testing.T) {
+	requireUsable(t)
+	need(t, "/usr/bin/true")
+	need(t, "/usr/bin/false")
+	for _, m := range []string{sandbox.MechSeccomp, sandbox.MechRlimits, sandbox.MechUTSNS} {
+		t.Run(m, func(t *testing.T) {
+			code, errOut, r := resultOf(t, "--work", t.TempDir(), "--disable", m, "--allow-degraded", "--", "/usr/bin/true")
+			if code != sandbox.ExitDegraded {
+				t.Fatalf("exit %d (stderr %q), want %d", code, errOut, sandbox.ExitDegraded)
+			}
+			if !r.Degraded || len(r.DegradedMechanisms) != 1 || r.DegradedMechanisms[0] != m {
+				t.Fatalf("degraded=%v list=%v, want exactly [%s]", r.Degraded, r.DegradedMechanisms, m)
+			}
+			if n := strings.Count(errOut, "warning: degraded: "+m+" is DISABLED"); n != 1 {
+				t.Fatalf("want one warning line for %s, got %d in %q", m, n, errOut)
+			}
+			if strings.Contains(errOut, "warning: degraded: user_ns") || strings.Contains(errOut, "cgroup") {
+				t.Fatalf("only the degraded mechanism may be reported: %q", errOut)
+			}
+			// The command's own failure is not replaced by 122.
+			if code, _, r := resultOf(t, "--work", t.TempDir(), "--disable", m, "--allow-degraded", "--", "/usr/bin/false"); code != 1 || !r.Degraded {
+				t.Fatalf("command exit 1 under a degraded run: code %d degraded=%v, want 1 and true", code, r.Degraded)
+			}
+		})
 	}
-	if strings.Contains(errOut, "warning: user_ns") {
-		t.Fatalf("an ACTIVE mechanism must not be reported: %q", errOut)
+}
+
+// cgroup is best effort: a profile alone may list it as optional or disable
+// it, and neither is a degraded run nor writes a byte to stderr.
+func TestCgroupWeakeningStaysQuiet(t *testing.T) {
+	requireUsable(t)
+	need(t, "/usr/bin/true")
+	for _, field := range []string{"optional", "disable"} {
+		dir := t.TempDir()
+		prof := filepath.Join(dir, "p.json")
+		os.WriteFile(prof, []byte(`{"version":1,"`+field+`":["cgroup"]}`), 0o644)
+		code, errOut, r := resultOf(t, "--profile", prof, "--work", dir, "--", "/usr/bin/true")
+		if code != 0 || errOut != "" || r.Degraded {
+			t.Fatalf("%s cgroup: exit %d stderr %q degraded=%v, want 0, empty, false", field, code, errOut, r.Degraded)
+		}
+	}
+}
+
+// A default run on a host with no delegated cgroup adds nothing to stderr:
+// the cgroup state is in the result record, not on the command's stream.
+func TestDefaultRunAddsNothingToStderr(t *testing.T) {
+	requireUsable(t)
+	need(t, "/usr/bin/true")
+	code, errOut, r := resultOf(t, "--work", t.TempDir(), "--", "/usr/bin/true")
+	if code != 0 || errOut != "" {
+		t.Fatalf("exit %d, stderr %q (%d bytes), want 0 and no bytes", code, errOut, len(errOut))
+	}
+	if r.Degraded || r.Mechanisms[sandbox.MechCgroup].State == "" {
+		t.Fatalf("degraded=%v cgroup=%+v", r.Degraded, r.Mechanisms[sandbox.MechCgroup])
+	}
+}
+
+func TestWarningLinesNamesProcMaskFailure(t *testing.T) {
+	r := &sandbox.Result{ProcMask: &sandbox.ProcMask{State: sandbox.Unavailable, Detail: "1 of 3 files could not be masked", Failed: []string{"loadavg"}}}
+	lines := warningLines(r)
+	if len(lines) != 1 || !strings.Contains(lines[0], "proc_mask is UNAVAILABLE") || !strings.Contains(lines[0], "loadavg") {
+		t.Fatalf("lines = %q", lines)
+	}
+	r.ProcMask = &sandbox.ProcMask{State: sandbox.Active}
+	if lines := warningLines(r); len(lines) != 0 {
+		t.Fatalf("an active mask must be quiet: %q", lines)
 	}
 }
 
