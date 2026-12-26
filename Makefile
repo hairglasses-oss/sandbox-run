@@ -1,7 +1,11 @@
 SHELL := /bin/bash
 .SHELLFLAGS := -o pipefail -c
 
-.PHONY: test vet build fmt
+.PHONY: test vet build fmt bench-startup
+
+# Start-to-exit time of one sandboxed /usr/bin/true, 31 fresh processes.
+bench-startup: build
+	SANDBOX_RUN=$(CURDIR)/bin/sandbox-run bash scripts/bench-startup.sh 31
 
 # Runs the whole suite verbosely and prints the pass, skip and fail counts
 # (the "escape suite:" line) together with every ESCAPE-RESULT row.
