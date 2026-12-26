@@ -51,6 +51,8 @@ func probeMain(name string) int {
 		probeFDLeak()
 	case "devproc":
 		probeDevProc()
+	case "sharedmap":
+		probeSharedMap()
 	case "baseline":
 		probeBaseline()
 	case "net":
