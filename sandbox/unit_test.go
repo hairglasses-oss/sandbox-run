@@ -114,10 +114,46 @@ func TestFilterBothArchitectures(t *testing.T) {
 
 func TestSyscallTablesCoverDenyList(t *testing.T) {
 	for _, a := range []archInfo{archAMD64, archARM64} {
+		prog, err := buildFilter(a)
+		if err != nil {
+			t.Fatal(err)
+		}
+		eperm := errnoRet(unix.EPERM)
 		for _, n := range denyEPERM {
-			if _, ok := a.nr[n]; !ok && n != "iopl" && n != "ioperm" && n != "modify_ldt" {
+			nr, ok := a.nr[n]
+			if !ok {
+				if only := archOnly[n]; only != "" && only != a.name {
+					continue // the call does not exist on this architecture
+				}
 				t.Errorf("%s: deny-list name %q has no syscall number", a.name, n)
+				continue
 			}
+			if got := evalFilter(t, prog, nr, a.audit, [6]uint64{}); got != eperm {
+				t.Errorf("%s: %s returns %#x, want EPERM", a.name, n, got)
+			}
+		}
+	}
+}
+
+// A name on the deny-list that an architecture table lacks must fail the
+// build of the filter, not be skipped.
+func TestUnknownDenyNameFailsTheBuild(t *testing.T) {
+	saved := denyEPERM
+	t.Cleanup(func() { denyEPERM = saved })
+	denyEPERM = append(append([]string(nil), saved...), "no_such_syscall")
+	if _, err := buildFilter(archAMD64); err == nil || !strings.Contains(err.Error(), "no_such_syscall") {
+		t.Fatalf("buildFilter accepted a deny-list name with no number: %v", err)
+	}
+}
+
+func TestDenyListCoversTheExtraCalls(t *testing.T) {
+	for _, n := range []string{"kcmp", "pidfd_getfd", "quotactl_fd", "name_to_handle_at"} {
+		found := false
+		for _, d := range denyEPERM {
+			found = found || d == n
+		}
+		if !found {
+			t.Errorf("%s is not on the deny-list", n)
 		}
 	}
 }

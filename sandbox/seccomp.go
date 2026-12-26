@@ -75,7 +75,10 @@ func buildFilter(a archInfo) ([]unix.SockFilter, error) {
 	for _, n := range names {
 		nr, ok := a.nr[n]
 		if !ok {
-			continue
+			if only := archOnly[n]; only != "" && only != a.name {
+				continue
+			}
+			return nil, fmt.Errorf("seccomp: deny-list name %s has no number on %s", n, a.name)
 		}
 		prog = append(prog, bpfInsn{code: bpfJMP | bpfJEQ | bpfK, k: nr, jt: "eperm"})
 	}

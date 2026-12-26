@@ -35,6 +35,7 @@ var archAMD64 = archInfo{
 		"syslog": 103, "lookup_dcookie": 212, "io_uring_setup": 425,
 		"io_uring_enter": 426, "io_uring_register": 427, "iopl": 172, "ioperm": 173,
 		"modify_ldt": 154, "vhangup": 153,
+		"kcmp": 312, "pidfd_getfd": 438, "quotactl_fd": 443, "name_to_handle_at": 303,
 		"clone": 56, "clone3": 435,
 	},
 }
@@ -55,6 +56,7 @@ var archARM64 = archInfo{
 		"clock_adjtime": 266, "adjtimex": 171, "sethostname": 161, "setdomainname": 162,
 		"syslog": 116, "lookup_dcookie": 18, "io_uring_setup": 425,
 		"io_uring_enter": 426, "io_uring_register": 427, "vhangup": 58,
+		"kcmp": 272, "pidfd_getfd": 438, "quotactl_fd": 443, "name_to_handle_at": 264,
 		"clone": 220, "clone3": 435,
 	},
 }
@@ -75,7 +77,17 @@ var denyEPERM = []string{
 	"clock_adjtime", "adjtimex", "sethostname", "setdomainname", "syslog",
 	"lookup_dcookie", "io_uring_setup", "io_uring_enter", "io_uring_register",
 	"iopl", "ioperm", "modify_ldt", "vhangup",
+	// kcmp compares kernel objects of other processes, pidfd_getfd copies a
+	// descriptor out of another process, quotactl_fd is quotactl on a
+	// descriptor, name_to_handle_at is the lookup half of open_by_handle_at.
+	// A smoke test (TestCommonToolsStillRun) shows the Go runtime and the
+	// usual tools do not call them.
+	"kcmp", "pidfd_getfd", "quotactl_fd", "name_to_handle_at",
 }
+
+// archOnly names the deny-list calls that exist on one architecture only.
+// Every other name must have a number in every table, or the filter does not build.
+var archOnly = map[string]string{"iopl": "x86_64", "ioperm": "x86_64", "modify_ldt": "x86_64"}
 
 // denyENOSYS fail with ENOSYS. clone3 passes its flags in a struct that a
 // classic BPF filter cannot read, so it is refused outright; C libraries and
