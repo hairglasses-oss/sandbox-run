@@ -15,13 +15,21 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
+          # One source of truth for the Go version: go.mod.
           go-version-file: go.mod
+      - name: allow unprivileged user namespaces
+        # Recent Ubuntu runners restrict them through AppArmor. The escape
+        # suite needs them; without them it would only skip.
+        run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: vet
         run: go vet ./...
       - name: format
         run: test -z "$(gofmt -l .)"
       - name: test
-        # Hosted runners may forbid unprivileged user namespaces. The escape
-        # tests then skip with a printed reason rather than fail.
+        # SANDBOX_TEST_REQUIRE_RUN makes an escape suite in which no case ran
+        # (every case skipped) a failure, so a runner that forbids
+        # unprivileged user namespaces cannot turn this job green.
+        env:
+          SANDBOX_TEST_REQUIRE_RUN: "1"
         run: go test ./... -count=1 -v 2>&1 | grep -E '^(escape suite:|ok|FAIL|--- FAIL)'
         shell: bash

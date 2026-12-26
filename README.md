@@ -41,6 +41,9 @@ the mechanisms in this repository inside it.
 
 ## Quickstart
 
+Requires Go 1.24 or newer (the version in `go.mod`, which CI also uses) and
+Linux with unprivileged user namespaces.
+
 ```sh
 go build -o sandbox-run ./cmd/sandbox-run
 ./sandbox-run check
@@ -192,7 +195,7 @@ cannot be run safely or meaningfully on a host is skipped with a printed
 reason. Where unprivileged user namespaces are not available the whole suite
 skips with the kernel's reason, never fails and never passes vacuously.
 
-Run on Linux 7.3.10 x86_64 (Go 1.27, unprivileged user, user namespaces
+Run on Linux 7.3.10 x86_64 (built with Go 1.27.5; the module requires Go 1.24, which was not available here to test with; unprivileged user, user namespaces
 allowed, no delegated cgroup controllers):
 
 | Test | Mechanism that stops it | Blocked | Red control (mechanism off) |

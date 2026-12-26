@@ -107,6 +107,59 @@ func TestFailClosed(t *testing.T) {
 			t.Fatalf("the command should have run: %v", err)
 		}
 	})
+	// These two make a mechanism fail for real, inside the child, through its
+	// own error path (SimulateUnavailable skips the mechanism instead).
+	runFault := func(t *testing.T, mut func(*sandbox.Profile), opts sandbox.Options) (*sandbox.Result, string) {
+		p := probeProfile(t, "touch", nil)
+		if mut != nil {
+			mut(p)
+		}
+		res, err := sandbox.Run(p, []string{"/probe"}, opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, marker(p)
+	}
+	esc(t, "seccomp-rejected-by-the-kernel-refuses", func(t *testing.T) {
+		res, ran := runFault(t, nil, sandbox.Options{FaultInject: []string{"seccomp"}})
+		if !res.Refused || res.ShellExitCode() != sandbox.ExitRefused {
+			t.Fatalf("refused=%v exit=%d: %+v", res.Refused, res.ShellExitCode(), res.Mechanisms[sandbox.MechSeccomp])
+		}
+		m := res.Mechanisms[sandbox.MechSeccomp]
+		if m.State != sandbox.Unavailable || !strings.Contains(m.Detail, "seccomp(SET_MODE_FILTER)") {
+			t.Fatalf("seccomp = %+v, want UNAVAILABLE with the kernel's error", m)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the command ran after the seccomp filter was rejected")
+		}
+		stoppedBy(t, "fail-closed refusal (a real seccomp(2) failure)")
+	})
+	esc(t, "seccomp-rejected-but-optional-runs-and-says-so", func(t *testing.T) {
+		res, ran := runFault(t, func(p *sandbox.Profile) { p.Optional = []string{sandbox.MechSeccomp} }, sandbox.Options{FaultInject: []string{"seccomp"}})
+		if res.Refused {
+			t.Fatalf("refused: %s", res.RefusedReason)
+		}
+		if res.Mechanisms[sandbox.MechSeccomp].State != sandbox.Unavailable {
+			t.Fatalf("seccomp = %+v", res.Mechanisms[sandbox.MechSeccomp])
+		}
+		if _, err := os.Stat(ran); err != nil {
+			t.Fatalf("the command should have run: %v", err)
+		}
+	})
+	esc(t, "rlimit-rejected-by-the-kernel-refuses", func(t *testing.T) {
+		// A descriptor limit far above the kernel's maximum: setrlimit fails.
+		res, ran := runFault(t, func(p *sandbox.Profile) { p.Limits.MaxOpenFiles = 1 << 40 }, sandbox.Options{})
+		if !res.Refused {
+			t.Fatalf("not refused; rlimits = %+v", res.Mechanisms[sandbox.MechRlimits])
+		}
+		if m := res.Mechanisms[sandbox.MechRlimits]; m.State != sandbox.Unavailable {
+			t.Fatalf("rlimits = %+v, want UNAVAILABLE", m)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the command ran although a resource limit could not be set")
+		}
+		stoppedBy(t, "fail-closed refusal (a real setrlimit failure)")
+	})
 	esc(t, "empty-required-list-does-not-weaken-the-profile", func(t *testing.T) {
 		res, ran := run(t, func(p *sandbox.Profile) { p.Required = []string{} }, sandbox.MechNetNS)
 		if !res.Refused || !strings.Contains(res.RefusedReason, "net_ns") {

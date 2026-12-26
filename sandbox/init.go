@@ -30,6 +30,7 @@ type childConfig struct {
 	NSPlan              map[string]string `json:"ns_plan"`
 	NSDetail            map[string]string `json:"ns_detail"`
 	SimulateUnavailable []string          `json:"simulate_unavailable,omitempty"`
+	FaultInject         []string          `json:"fault_inject,omitempty"`
 	DryRun              bool              `json:"dry_run,omitempty"`
 }
 
@@ -92,6 +93,10 @@ func childMain() int {
 	sim := map[string]bool{}
 	for _, n := range cfg.SimulateUnavailable {
 		sim[n] = true
+	}
+	inject := map[string]bool{}
+	for _, n := range cfg.FaultInject {
+		inject[n] = true
 	}
 
 	for _, name := range nsOrder {
@@ -194,7 +199,11 @@ func childMain() int {
 	case sim[MechSeccomp]:
 		set(MechSeccomp, Unavailable, "simulated unavailable (test hook)")
 	default:
-		if err := installSeccomp(); err != nil {
+		install := installSeccomp
+		if inject["seccomp"] {
+			install = func() error { return loadSeccompProgram(rejectedProgram()) }
+		}
+		if err := install(); err != nil {
 			set(MechSeccomp, Unavailable, err.Error())
 		} else {
 			a, _ := nativeArch()

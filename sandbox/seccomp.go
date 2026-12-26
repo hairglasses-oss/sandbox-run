@@ -162,6 +162,18 @@ func installSeccomp() error {
 	if err != nil {
 		return err
 	}
+	return loadSeccompProgram(insns)
+}
+
+// rejectedProgram is a filter the kernel's verifier refuses (an instruction
+// with an undefined opcode). The fault-injection option uses it to make the
+// real seccomp(2) call fail, which exercises the real error path.
+func rejectedProgram() []unix.SockFilter {
+	return []unix.SockFilter{{Code: 0xffff, K: 0}}
+}
+
+// loadSeccompProgram hands a program to the kernel and reads the mode back.
+func loadSeccompProgram(insns []unix.SockFilter) error {
 	prog := unix.SockFprog{Len: uint16(len(insns)), Filter: &insns[0]}
 	_, _, e := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, 0, uintptr(unsafe.Pointer(&prog)))
 	runtime.KeepAlive(insns)

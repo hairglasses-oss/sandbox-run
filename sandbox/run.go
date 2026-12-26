@@ -23,6 +23,10 @@ type Options struct {
 	// SimulateUnavailable makes the named mechanisms report UNAVAILABLE
 	// without being applied. It exists to test fail-closed behavior.
 	SimulateUnavailable []string
+	// FaultInject makes a mechanism fail for real, through its own code path:
+	// "seccomp" loads a filter the kernel rejects, so the actual error handling
+	// runs (unlike SimulateUnavailable, which skips the mechanism). For tests.
+	FaultInject []string
 	// DryRun applies every mechanism, reports the evidence and stops before
 	// the command would run. Used by "sandbox-run check".
 	DryRun bool
@@ -110,7 +114,7 @@ func Run(profile *Profile, argv []string, opts Options) (*Result, error) {
 	cfg := childConfig{
 		Profile: *p, Command: argv, Env: buildEnv(p, opts.Getenv), RootDir: rootDir,
 		ParentNS: nsSnapshot(), NSPlan: plan, NSDetail: detail,
-		SimulateUnavailable: opts.SimulateUnavailable, DryRun: opts.DryRun,
+		SimulateUnavailable: opts.SimulateUnavailable, FaultInject: opts.FaultInject, DryRun: opts.DryRun,
 	}
 	runChild(p, &cfg, flags, cg, res, opts.DryRun)
 	return res, nil

@@ -22,8 +22,26 @@ func TestMain(m *testing.M) {
 		os.Exit(probeMain(name))
 	}
 	code := m.Run()
-	printSummary()
+	ran := printSummary()
+	code, msg := finishCode(code, ran, os.Getenv("SANDBOX_TEST_REQUIRE_RUN") != "")
+	if msg != "" {
+		fmt.Println(msg)
+	}
 	os.Exit(code)
+}
+
+// finishCode turns an escape suite that ran no case at all into a failure when
+// the environment demands that it run (CI sets SANDBOX_TEST_REQUIRE_RUN=1). A
+// green run in which every escape test skipped proves nothing about the
+// sandbox, and on CI that must not look like a pass.
+func finishCode(code, ran int, require bool) (int, string) {
+	if require && ran == 0 && code == 0 {
+		return 1, "escape suite: run=0 and SANDBOX_TEST_REQUIRE_RUN is set: no escape test ran. " +
+			"This runner forbids unprivileged user namespaces (or the sandbox cannot be established), " +
+			"so nothing was tested. Allow them (for example kernel.apparmor_restrict_unprivileged_userns=0, " +
+			"kernel.unprivileged_userns_clone=1) or run on a host that does."
+	}
+	return code, ""
 }
 
 type row struct {
@@ -79,11 +97,13 @@ func esc(t *testing.T, name string, fn func(t *testing.T)) {
 	})
 }
 
-func printSummary() {
+// printSummary prints one line per case and the tally, and returns how many
+// cases ran (were not skipped).
+func printSummary() int {
 	rowsMu.Lock()
 	defer rowsMu.Unlock()
 	if len(rows) == 0 {
-		return
+		return 0
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].name < rows[j].name })
 	var ran, skipped, failed int
@@ -107,6 +127,22 @@ func printSummary() {
 		fmt.Println(line)
 	}
 	fmt.Printf("escape suite: run=%d skipped=%d failed=%d (cases: %d)\n", ran, skipped, failed, len(rows))
+	return ran
+}
+
+func TestRequireRunTurnsAnAllSkippedSuiteIntoAFailure(t *testing.T) {
+	if code, msg := finishCode(0, 0, true); code == 0 || !strings.Contains(msg, "forbids unprivileged user namespaces") {
+		t.Fatalf("run=0 with the requirement set: code=%d msg=%q", code, msg)
+	}
+	if code, _ := finishCode(0, 0, false); code != 0 {
+		t.Fatal("without the requirement an all-skipped suite is not a failure")
+	}
+	if code, _ := finishCode(0, 5, true); code != 0 {
+		t.Fatal("a suite that ran must pass")
+	}
+	if code, _ := finishCode(1, 5, true); code != 1 {
+		t.Fatal("a failing suite keeps failing")
+	}
 }
 
 var (
