@@ -47,6 +47,8 @@ func probeMain(name string) int {
 	switch name {
 	case "noop":
 		out("ok")
+	case "fdleak":
+		probeFDLeak()
 	case "baseline":
 		probeBaseline()
 	case "net":

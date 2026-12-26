@@ -261,6 +261,9 @@ func execCommand(enc *json.Encoder, cfg *childConfig, pivoted, limitProcs bool) 
 	if err != nil {
 		return execFail("%v", err)
 	}
+	if err := sealDescriptors(); err != nil {
+		return execFail("%v", err)
+	}
 	if err := syscall.Exec(path, cfg.Command, cfg.Env); err != nil {
 		return execFail("exec %s: %v", path, err)
 	}
