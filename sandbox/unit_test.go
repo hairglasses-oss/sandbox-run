@@ -139,9 +139,55 @@ func TestProfileDefaults(t *testing.T) {
 			t.Fatalf("disabled mechanism %s is still required", r)
 		}
 	}
-	none := (&Profile{Version: 1, WorkDir: p.WorkDir, Required: []string{}}).WithDefaults()
-	if len(none.Required) != 0 {
-		t.Fatalf("an explicit empty required list must stay empty, got %v", none.Required)
+	if p.Name != "default" {
+		t.Fatalf("a profile without a name reports %q, want \"default\"", p.Name)
+	}
+}
+
+// TestRequiredCanOnlyAdd pins the semantics of "required": an explicit list
+// never removes a default mechanism. Dropping one takes "optional".
+func TestRequiredCanOnlyAdd(t *testing.T) {
+	dir := t.TempDir()
+	has := func(list []string, m string) bool {
+		for _, x := range list {
+			if x == m {
+				return true
+			}
+		}
+		return false
+	}
+	for name, req := range map[string][]string{
+		"empty":   {},
+		"one":     {MechUserNS},
+		"nil":     nil,
+		"foreign": {MechCgroup},
+	} {
+		p := (&Profile{Version: 1, WorkDir: dir, Required: req}).WithDefaults()
+		if err := p.Validate(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for _, m := range DefaultRequired {
+			if !has(p.Required, m) {
+				t.Errorf("%s: required list %v lost the default mechanism %s", name, p.Required, m)
+			}
+		}
+	}
+	if q := (&Profile{Version: 1, WorkDir: dir}).WithDefaults(); has(q.Required, MechCgroup) {
+		t.Error("cgroup must be optional by default")
+	}
+	if q := (&Profile{Version: 1, WorkDir: dir, Required: []string{MechCgroup}}).WithDefaults(); !has(q.Required, MechCgroup) {
+		t.Error("an explicit required cgroup must be honoured")
+	}
+	opt := (&Profile{Version: 1, WorkDir: dir, Optional: []string{MechSeccomp}}).WithDefaults()
+	if err := opt.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if has(opt.Required, MechSeccomp) || !has(opt.Required, MechUserNS) {
+		t.Errorf("optional seccomp must drop only seccomp: %v", opt.Required)
+	}
+	again := opt.WithDefaults()
+	if strings.Join(again.Required, ",") != strings.Join(opt.Required, ",") {
+		t.Errorf("WithDefaults is not idempotent: %v then %v", opt.Required, again.Required)
 	}
 }
 
@@ -157,6 +203,9 @@ func TestProfileValidation(t *testing.T) {
 		{"bad seccomp", func(p *Profile) { p.Seccomp = "allow-all" }, "seccomp"},
 		{"required and disabled", func(p *Profile) { p.Required = []string{MechSeccomp}; p.Disable = []string{MechSeccomp} }, "both required and disabled"},
 		{"unknown mechanism", func(p *Profile) { p.Required = []string{"magic"} }, "unknown mechanism"},
+		{"required and optional", func(p *Profile) { p.Required = []string{MechSeccomp}; p.Optional = []string{MechSeccomp} }, "both required and optional"},
+		{"unknown optional", func(p *Profile) { p.Optional = []string{"magic"} }, "unknown mechanism"},
+		{"always-on optional", func(p *Profile) { p.Optional = []string{MechOutputCap} }, "always on"},
 		{"always-on", func(p *Profile) { p.Disable = []string{MechTimeoutKill} }, "always on"},
 		{"relative work dir", func(p *Profile) { p.WorkDir = "work" }, "absolute"},
 		{"reserved destination", func(p *Profile) { p.ExtraROBinds = []Bind{{Src: "/usr", Dst: "/proc/x"}} }, "reserved"},
@@ -209,5 +258,24 @@ func TestBuildEnvInheritsNothingByDefault(t *testing.T) {
 	env := strings.Join(buildEnv(p, lookup), "\n")
 	if !strings.Contains(env, "B=from-parent") || !strings.Contains(env, "A=1") || !strings.Contains(env, "PATH=") {
 		t.Fatalf("env = %q", env)
+	}
+}
+
+// A required mechanism with no evidence in the result is a refusal, not a pass.
+func TestMissingEvidenceRefuses(t *testing.T) {
+	p := (&Profile{Version: 1, WorkDir: t.TempDir()}).WithDefaults()
+	res := &Result{Mechanisms: map[string]Mechanism{}}
+	if r := refusalReason(p, res, false); r != "" {
+		t.Fatalf("before the child reports, only known states count: %q", r)
+	}
+	r := refusalReason(p, res, true)
+	if r == "" || !strings.Contains(r, "no evidence") || !strings.Contains(r, MechSeccomp) {
+		t.Fatalf("a required mechanism without evidence must refuse, got %q", r)
+	}
+	for _, m := range p.Required {
+		res.setMech(m, Active, "ok")
+	}
+	if r := refusalReason(p, res, true); r != "" {
+		t.Fatalf("all required ACTIVE must not refuse: %q", r)
 	}
 }

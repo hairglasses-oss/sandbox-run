@@ -95,7 +95,7 @@ func TestFailClosed(t *testing.T) {
 	})
 	esc(t, "not-required-unavailable-degrades-and-says-so", func(t *testing.T) {
 		res, ran := run(t, func(p *sandbox.Profile) {
-			p.Required = []string{sandbox.MechUserNS, sandbox.MechMountNS, sandbox.MechPivotRoot}
+			p.Optional = []string{sandbox.MechSeccomp}
 		}, sandbox.MechSeccomp)
 		if res.Refused {
 			t.Fatalf("refused: %s", res.RefusedReason)
@@ -106,6 +106,20 @@ func TestFailClosed(t *testing.T) {
 		if _, err := os.Stat(ran); err != nil {
 			t.Fatalf("the command should have run: %v", err)
 		}
+	})
+	esc(t, "empty-required-list-does-not-weaken-the-profile", func(t *testing.T) {
+		res, ran := run(t, func(p *sandbox.Profile) { p.Required = []string{} }, sandbox.MechNetNS)
+		if !res.Refused || !strings.Contains(res.RefusedReason, "net_ns") {
+			t.Fatalf("refused=%v reason=%q: an empty required list must not switch the default set off", res.Refused, res.RefusedReason)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the command ran with no isolation")
+		}
+		res2, _ := runProbe(t, "procs", map[string]string{"PROBE_HOSTPID": "1"}, func(p *sandbox.Profile) { p.Required = []string{} })
+		if kv := parseKV(res2.Stdout); kv["self"] != "1" {
+			t.Fatalf("with required=[] the command is not in its own PID namespace: %v", kv)
+		}
+		stoppedBy(t, "default set is always required (required can only add)")
 	})
 	esc(t, "cgroup-state-is-reported", func(t *testing.T) {
 		res, _ := run(t, nil)

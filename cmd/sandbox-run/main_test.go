@@ -114,6 +114,56 @@ func TestRunPropagatesExitStatus(t *testing.T) {
 	}
 }
 
+func TestCheckExitIsRefusedWhenEvidenceIsMissing(t *testing.T) {
+	full := &sandbox.Result{Mechanisms: map[string]sandbox.Mechanism{}}
+	for _, m := range sandbox.AllMechanisms {
+		full.Mechanisms[m] = sandbox.Mechanism{State: sandbox.Active}
+	}
+	var sink bytes.Buffer
+	if code := checkExit(full, &sink); code != 0 {
+		t.Fatalf("complete evidence: exit %d, want 0", code)
+	}
+	delete(full.Mechanisms, sandbox.MechSeccomp)
+	if code := checkExit(full, &sink); code != sandbox.ExitRefused {
+		t.Fatalf("seccomp has no evidence: exit %d, want %d (stderr %q)", code, sandbox.ExitRefused, sink.String())
+	}
+	if !strings.Contains(sink.String(), "seccomp") {
+		t.Fatalf("the message does not name the mechanism: %q", sink.String())
+	}
+}
+
+func TestDegradedRunSaysSo(t *testing.T) {
+	requireUsable(t)
+	need(t, "/usr/bin/true")
+	code, _, errOut := invoke(t, "run", "--work", t.TempDir(), "--disable", "seccomp", "--", "/usr/bin/true")
+	if code != 0 {
+		t.Fatalf("exit %d (stderr %q)", code, errOut)
+	}
+	if n := strings.Count(errOut, "warning: seccomp is DISABLED"); n != 1 {
+		t.Fatalf("want exactly one warning line for seccomp, got %d in %q", n, errOut)
+	}
+	if strings.Contains(errOut, "warning: user_ns") {
+		t.Fatalf("an ACTIVE mechanism must not be reported: %q", errOut)
+	}
+}
+
+func TestProfileWithoutNameReportsDefault(t *testing.T) {
+	requireUsable(t)
+	need(t, "/usr/bin/true")
+	dir := t.TempDir()
+	prof := filepath.Join(dir, "p.json")
+	os.WriteFile(prof, []byte(`{"version":1}`), 0o644)
+	res := filepath.Join(dir, "r.json")
+	if code, _, errOut := invoke(t, "run", "--profile", prof, "--work", dir, "--result", res, "--", "/usr/bin/true"); code != 0 {
+		t.Fatalf("exit %d (stderr %q)", code, errOut)
+	}
+	data, _ := os.ReadFile(res)
+	var r sandbox.Result
+	if err := json.Unmarshal(data, &r); err != nil || r.Profile != "default" {
+		t.Fatalf("profile name %q (%v), want \"default\"", r.Profile, err)
+	}
+}
+
 func TestCheckJSONHasEveryMechanism(t *testing.T) {
 	requireUsable(t)
 	code, out, _ := invoke(t, "check", "--json")

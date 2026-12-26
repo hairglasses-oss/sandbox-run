@@ -95,7 +95,7 @@ func Run(profile *Profile, argv []string, opts Options) (*Result, error) {
 		res.note("cgroup v2 limits are not in force: memory and process limits are enforced by rlimits only")
 	}
 
-	if reason := refusalReason(p, res); reason != "" {
+	if reason := refusalReason(p, res, false); reason != "" {
 		res.Refused, res.RefusedReason = true, reason
 		return res, nil
 	}
@@ -142,12 +142,17 @@ func planNamespaces(p *Profile, sim map[string]bool) (plan, detail map[string]st
 
 // refusalReason returns why the run must not start, or "". A mechanism the
 // profile requires that is not ACTIVE blocks the run: never less isolation
-// than was asked for.
-func refusalReason(p *Profile, res *Result) string {
+// than was asked for. Once the child has reported (final), a required
+// mechanism that has no entry at all counts as UNAVAILABLE; before that, only
+// the mechanisms already decided can be judged.
+func refusalReason(p *Profile, res *Result, final bool) string {
 	var bad []string
 	for _, n := range p.Required {
 		m, ok := res.Mechanisms[n]
 		if !ok {
+			if final {
+				bad = append(bad, fmt.Sprintf("%s is %s (no evidence was reported for it)", n, Unavailable))
+			}
 			continue
 		}
 		if m.State != Active {
@@ -269,7 +274,7 @@ func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res
 		}
 	}
 
-	if reason := refusalReason(p, res); reason != "" {
+	if reason := refusalReason(p, res, true); reason != "" {
 		res.Refused, res.RefusedReason = true, reason
 		goW.Close()
 		k.killAll()

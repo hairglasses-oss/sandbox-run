@@ -105,7 +105,8 @@ type Profile struct {
 	Limits       Limits    `json:"limits"`
 	Env          EnvPolicy `json:"env"`
 	Seccomp      string    `json:"seccomp,omitempty"`
-	Required     []string  `json:"required"`
+	Required     []string  `json:"required,omitempty"`
+	Optional     []string  `json:"optional,omitempty"`
 	Disable      []string  `json:"disable,omitempty"`
 }
 
@@ -196,15 +197,46 @@ func (p *Profile) WithDefaults() *Profile {
 	if q.ROBinds == nil {
 		q.ROBinds = append([]string(nil), DefaultROBinds...)
 	}
-	disabled := q.disabledSet()
-	if q.Required == nil {
-		for _, m := range DefaultRequired {
-			if !disabled[m] {
-				q.Required = append(q.Required, m)
-			}
+	if q.Name == "" {
+		q.Name = "default"
+	}
+	q.Required = q.effectiveRequired()
+	return &q
+}
+
+// effectiveRequired computes the mechanisms that must be ACTIVE: every
+// default-required mechanism that is neither disabled nor listed as optional,
+// plus everything named in required. A required list can only add to the
+// default set; it can never remove from it (that is what "optional" is for).
+// Names that are in conflict or unknown are kept so Validate can report them.
+func (p *Profile) effectiveRequired() []string {
+	disabled := p.disabledSet()
+	optional := map[string]bool{}
+	for _, m := range p.Optional {
+		optional[m] = true
+	}
+	want := map[string]bool{}
+	for _, m := range p.Required {
+		want[m] = true
+	}
+	for _, m := range DefaultRequired {
+		if !disabled[m] && !optional[m] {
+			want[m] = true
 		}
 	}
-	return &q
+	var out []string
+	for _, m := range AllMechanisms {
+		if want[m] {
+			out = append(out, m)
+			delete(want, m)
+		}
+	}
+	extra := make([]string, 0, len(want))
+	for m := range want {
+		extra = append(extra, m)
+	}
+	sort.Strings(extra)
+	return append(out, extra...)
 }
 
 func (p *Profile) disabledSet() map[string]bool {
@@ -290,12 +322,25 @@ func (p *Profile) Validate() error {
 		}
 	}
 	disabled := p.disabledSet()
+	optional := map[string]bool{}
+	for _, m := range p.Optional {
+		if !known[m] {
+			return fmt.Errorf("profile: unknown mechanism %q in optional", m)
+		}
+		if m == MechOutputCap || m == MechTimeoutKill {
+			return fmt.Errorf("profile: mechanism %q is always on and cannot be optional", m)
+		}
+		optional[m] = true
+	}
 	for _, m := range p.Required {
 		if !known[m] {
 			return fmt.Errorf("profile: unknown mechanism %q in required", m)
 		}
 		if disabled[m] {
 			return fmt.Errorf("profile: mechanism %q is both required and disabled", m)
+		}
+		if optional[m] {
+			return fmt.Errorf("profile: mechanism %q is both required and optional", m)
 		}
 	}
 	return nil

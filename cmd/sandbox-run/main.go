@@ -121,7 +121,39 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 	case res.TimedOut:
 		fmt.Fprintln(stderr, "sandbox-run: timed out")
 	}
+	if !res.Refused {
+		for _, line := range degradedLines(res) {
+			fmt.Fprintln(stderr, line)
+		}
+	}
 	return res.ShellExitCode()
+}
+
+// degradedLines returns one warning per mechanism that is not ACTIVE, so that
+// a run which went ahead with less isolation than the full set says so.
+func degradedLines(res *sandbox.Result) []string {
+	var lines []string
+	for _, n := range sandbox.AllMechanisms {
+		m, ok := res.Mechanisms[n]
+		switch {
+		case !ok:
+			lines = append(lines, fmt.Sprintf("sandbox-run: warning: %s is UNKNOWN (no evidence was collected)", n))
+		case m.State != sandbox.Active:
+			lines = append(lines, fmt.Sprintf("sandbox-run: warning: %s is %s (%s)", n, m.State, m.Detail))
+		}
+	}
+	return lines
+}
+
+// unknownMechanisms lists the mechanisms the result has no entry for.
+func unknownMechanisms(res *sandbox.Result) []string {
+	var out []string
+	for _, n := range sandbox.AllMechanisms {
+		if _, ok := res.Mechanisms[n]; !ok {
+			out = append(out, n)
+		}
+	}
+	return out
 }
 
 func cmdCheck(args []string, stdout, stderr io.Writer) int {
@@ -171,11 +203,21 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stdout, "REFUSED: %s\n", res.RefusedReason)
 		}
 	}
+	return checkExit(res, stderr)
+}
+
+// checkExit maps the record of a dry run to the exit status of "check": a
+// refusal, and also any mechanism with no evidence, is 123.
+func checkExit(res *sandbox.Result, stderr io.Writer) int {
 	if res.Error != "" {
 		fmt.Fprintln(stderr, "sandbox-run: error:", res.Error)
 		return sandbox.ExitError
 	}
 	if res.Refused {
+		return sandbox.ExitRefused
+	}
+	if unknown := unknownMechanisms(res); len(unknown) > 0 {
+		fmt.Fprintf(stderr, "sandbox-run: no evidence was collected for %s; treating them as not active\n", strings.Join(unknown, ", "))
 		return sandbox.ExitRefused
 	}
 	return 0
