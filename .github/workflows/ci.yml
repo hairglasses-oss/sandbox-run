@@ -1,0 +1,27 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: vet
+        run: go vet ./...
+      - name: format
+        run: test -z "$(gofmt -l .)"
+      - name: test
+        # Hosted runners may forbid unprivileged user namespaces. The escape
+        # tests then skip with a printed reason rather than fail.
+        run: go test ./... -count=1 -v 2>&1 | grep -E '^(escape suite:|ok|FAIL|--- FAIL)'
+        shell: bash
