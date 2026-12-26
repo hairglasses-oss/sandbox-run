@@ -49,6 +49,8 @@ func probeMain(name string) int {
 		out("ok")
 	case "fdleak":
 		probeFDLeak()
+	case "devproc":
+		probeDevProc()
 	case "baseline":
 		probeBaseline()
 	case "net":

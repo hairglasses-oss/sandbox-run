@@ -141,7 +141,7 @@ func childMain() int {
 		if len(rr.Skipped) > 0 {
 			rep.Notes = append(rep.Notes, "read-only binds skipped: "+strings.Join(rr.Skipped, ", "))
 		}
-		set(MechPivotRoot, Active, fmt.Sprintf("read-only tmpfs root, %d read-only binds, writable /work and /tmp, fresh /proc=%v", rr.Binds, rr.ProcOK))
+		set(MechPivotRoot, Active, fmt.Sprintf("read-only tmpfs root, %d read-only binds, writable /work and /tmp, fresh /proc=%v (%d host-describing files masked), read-only /dev", rr.Binds, rr.ProcOK, rr.Masked))
 	}
 	if !pivoted && nsActive(MechMountNS) {
 		_ = unixPrivateRoot()

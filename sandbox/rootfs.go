@@ -37,6 +37,7 @@ type rootSpec struct {
 // rootReport is what buildRoot tells the caller for the result record.
 type rootReport struct {
 	Binds   int
+	Masked  int
 	ProcOK  bool
 	DevOK   bool
 	Skipped []string
@@ -219,6 +220,9 @@ func buildRoot(s rootSpec) (*rootReport, error) {
 		}
 	}
 
+	if rep.ProcOK {
+		maskProc(procDir, rep)
+	}
 	if err := buildDev(filepath.Join(s.NewRoot, "dev"), rep); err != nil {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("minimal /dev incomplete: %v", err))
 	}
@@ -270,8 +274,43 @@ func buildDev(dev string, rep *rootReport) error {
 			return err
 		}
 	}
+	// The tmpfs itself is sealed last: read-only, and without suid, device
+	// and exec rights. The device nodes are separate bind mounts on top of it
+	// and keep working; nothing new can be created.
+	if err := unix.Mount("", dev, "", uintptr(unix.MS_BIND|unix.MS_REMOUNT|unix.MS_RDONLY|unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC), ""); err != nil {
+		return fmt.Errorf("seal /dev read-only: %w", err)
+	}
 	rep.DevOK = true
 	return nil
+}
+
+// maskedProcFiles are single files in /proc that describe the host kernel and
+// are of no use to a code-execution sandbox. Each is covered by a bind mount
+// of /dev/null. /proc/self/mountinfo and /proc/self/cgroup stay visible and
+// still show host paths; the README says so.
+var maskedProcFiles = []string{
+	"cmdline", "kallsyms", "kcore", "kmsg", "keys", "key-users", "modules",
+	"iomem", "ioports", "timer_list", "sched_debug", "latency_stats",
+	"vmallocinfo", "slabinfo", "config.gz", "sysrq-trigger",
+}
+
+// maskProc covers the files above that exist, and returns how many it masked.
+// A failure to mask one file is a note, not a fatal error: the file is
+// information, not a way out.
+func maskProc(procDir string, rep *rootReport) {
+	masked := 0
+	for _, name := range maskedProcFiles {
+		target := filepath.Join(procDir, name)
+		if _, err := os.Lstat(target); err != nil {
+			continue
+		}
+		if err := unix.Mount("/dev/null", target, "", unix.MS_BIND, ""); err != nil {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("could not mask /proc/%s: %v", name, err))
+			continue
+		}
+		masked++
+	}
+	rep.Masked = masked
 }
 
 // verifyRoot reads back that the root is a read-only tmpfs.
