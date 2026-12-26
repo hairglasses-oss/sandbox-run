@@ -57,6 +57,8 @@ func Run(profile *Profile, argv []string, opts Options) (*Result, error) {
 	// this goroutine on one thread for the whole run.
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
+	w := watchSignals()
+	defer w.stop()
 
 	res := &Result{
 		Schema: ResultSchema, Profile: p.Name, Command: argv, DryRun: opts.DryRun,
@@ -116,7 +118,14 @@ func Run(profile *Profile, argv []string, opts Options) (*Result, error) {
 		ParentNS: nsSnapshot(), NSPlan: plan, NSDetail: detail,
 		SimulateUnavailable: opts.SimulateUnavailable, FaultInject: opts.FaultInject, DryRun: opts.DryRun,
 	}
-	runChild(p, &cfg, flags, cg, res, opts.DryRun)
+	if s := w.hit(); s != "" {
+		res.Error = "interrupted by " + s + " before the sandbox started"
+		return res, nil
+	}
+	runChild(p, &cfg, flags, cg, res, opts.DryRun, w)
+	if s := w.hit(); s != "" && res.Error == "" {
+		res.Error = "interrupted by " + s + "; the sandbox was killed and cleaned up"
+	}
 	return res, nil
 }
 
@@ -169,20 +178,7 @@ func refusalReason(p *Profile, res *Result, final bool) string {
 	return "required mechanism not active: " + strings.Join(bad, "; ")
 }
 
-type killer struct {
-	pid int
-	cg  *cgroupHandle
-}
-
-func (k killer) killAll() {
-	_ = syscall.Kill(-k.pid, syscall.SIGKILL)
-	_ = syscall.Kill(k.pid, syscall.SIGKILL)
-	if k.cg != nil {
-		k.cg.kill()
-	}
-}
-
-func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res *Result, dry bool) {
+func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res *Result, dry bool, w *interruptWatcher) {
 	cfgR, cfgW, _ := os.Pipe()
 	stR, stW, _ := os.Pipe()
 	goR, goW, _ := os.Pipe()
@@ -210,7 +206,8 @@ func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res
 		res.Error = "start child init: " + startErr.Error()
 		return
 	}
-	k := killer{pid: cmd.Process.Pid, cg: cg}
+	k := &killer{pid: cmd.Process.Pid, cg: cg}
+	w.attach(k)
 	reaped := false
 	reap := func() {
 		if !reaped {
@@ -220,7 +217,7 @@ func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res
 	}
 	abort := func(msg string) {
 		res.Error = msg
-		k.killAll()
+		k.finish()
 		reap()
 	}
 
@@ -281,12 +278,13 @@ func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res
 	if reason := refusalReason(p, res, true); reason != "" {
 		res.Refused, res.RefusedReason = true, reason
 		goW.Close()
-		k.killAll()
+		k.finish()
 		reap()
 		return
 	}
 	if dry {
 		goW.Close()
+		k.finish()
 		reap()
 		return
 	}
@@ -299,10 +297,7 @@ func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res
 	goW.Close()
 
 	var timedOut atomic.Bool
-	timer := time.AfterFunc(time.Duration(p.TimeoutMS)*time.Millisecond, func() {
-		timedOut.Store(true)
-		k.killAll()
-	})
+	timer := time.AfterFunc(time.Duration(p.TimeoutMS)*time.Millisecond, func() { k.expire(&timedOut) })
 
 	bud := &budget{limit: p.Limits.MaxOutputBytes}
 	so, se := &stream{b: bud}, &stream{b: bud}
@@ -322,11 +317,15 @@ func runChild(p *Profile, cfg *childConfig, flags uintptr, cg *cgroupHandle, res
 		}
 	}()
 
-	waitErr := cmd.Wait()
-	reaped = true
+	// Wait for the exit without reaping, sweep the group and the cgroup while
+	// the pid is still reserved by the zombie, and only then reap. A signal
+	// sent to a pid after Wait could hit an unrelated process that reused it.
+	_ = waitExit(cmd.Process.Pid)
 	timer.Stop()
 	res.WallMS = time.Since(start).Milliseconds()
-	k.killAll()
+	k.finish()
+	waitErr := cmd.Wait()
+	reaped = true
 	<-execDone
 
 	drained := make(chan struct{})

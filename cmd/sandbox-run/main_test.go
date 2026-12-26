@@ -13,6 +13,11 @@ import (
 
 func TestMain(m *testing.M) {
 	sandbox.MaybeRunInit()
+	if os.Getenv("SANDBOX_TEST_CLI") != "" {
+		// The test binary doubles as the command line, for tests that need a
+		// separate process to signal.
+		os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
+	}
 	os.Exit(m.Run())
 }
 
