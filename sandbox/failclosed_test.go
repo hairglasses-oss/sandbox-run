@@ -1,0 +1,127 @@
+package sandbox_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"testing"
+
+	"github.com/hairglasses-studio/sandbox-run/sandbox"
+)
+
+func osKill(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }
+
+// TestBaselineInsideView reads back, from inside the sandbox, what the
+// mechanisms did, and checks the sandbox reports the same as ACTIVE.
+func TestBaselineInsideView(t *testing.T) {
+	esc(t, "inside-view", func(t *testing.T) {
+		res, kv := runProbe(t, "baseline", nil, nil)
+		want := map[string]string{
+			"uid": "0", "pid": "1", "hostname": "sandbox", "cwd": "/work",
+			"nonewprivs": "1", "seccomp": "2",
+			"cap_eff": "0000000000000000", "cap_bnd": "0000000000000000",
+			"write:/escape": "EROFS", "write:/work/ok": "ok", "write:/tmp/ok": "ok",
+			"dev_null": "ok", "proc": "ok",
+		}
+		for k, v := range want {
+			if kv[k] != v {
+				t.Errorf("%s = %q, want %q", k, kv[k], v)
+			}
+		}
+		for _, fd := range strings.Split(kv["fds"], ",") {
+			num, target, _ := strings.Cut(fd, "->")
+			if num == "0" || num == "1" || num == "2" {
+				continue
+			}
+			// An empty target is the descriptor of the directory being listed.
+			if target != "" && !strings.HasPrefix(target, "anon_inode:") && !strings.HasPrefix(target, "/proc/") {
+				t.Errorf("unexpected open descriptor %s (all: %s)", fd, kv["fds"])
+			}
+		}
+		for _, m := range sandbox.DefaultRequired {
+			if res.Mechanisms[m].State != sandbox.Active {
+				t.Errorf("mechanism %s is %s, want ACTIVE (%s)", m, res.Mechanisms[m].State, res.Mechanisms[m].Detail)
+			}
+		}
+		for _, m := range sandbox.AllMechanisms {
+			if _, ok := res.Mechanisms[m]; !ok {
+				t.Errorf("mechanism %s has no entry in the result", m)
+			}
+		}
+		stoppedBy(t, "all required mechanisms read back ACTIVE from inside")
+	})
+}
+
+// TestFailClosed shows that a required mechanism that is not ACTIVE stops the
+// run before the command starts, with a distinct exit code, and that a
+// mechanism that is not required only degrades the report.
+func TestFailClosed(t *testing.T) {
+	marker := func(p *sandbox.Profile) string { return filepath.Join(p.WorkDir, "ran") }
+	run := func(t *testing.T, mut func(*sandbox.Profile), sim ...string) (*sandbox.Result, string) {
+		p := probeProfile(t, "touch", nil)
+		if mut != nil {
+			mut(p)
+		}
+		res, err := sandbox.Run(p, []string{"/probe"}, sandbox.Options{SimulateUnavailable: sim})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, marker(p)
+	}
+	esc(t, "required-seccomp-unavailable-refuses", func(t *testing.T) {
+		res, ran := run(t, nil, sandbox.MechSeccomp)
+		if !res.Refused || res.ShellExitCode() != sandbox.ExitRefused {
+			t.Fatalf("refused=%v exit=%d, want a refusal with exit %d", res.Refused, res.ShellExitCode(), sandbox.ExitRefused)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the command ran although a required mechanism was unavailable")
+		}
+		if res.ExitCode != nil || res.Stdout != "" {
+			t.Fatalf("a refused run must have no exit code or output: %+v", res)
+		}
+		t.Logf("reason: %s", res.RefusedReason)
+		stoppedBy(t, "fail-closed refusal (exit 123)")
+	})
+	esc(t, "required-namespace-unavailable-refuses-before-spawn", func(t *testing.T) {
+		res, ran := run(t, nil, sandbox.MechNetNS)
+		if !res.Refused || !strings.Contains(res.RefusedReason, "net_ns") {
+			t.Fatalf("refused=%v reason=%q", res.Refused, res.RefusedReason)
+		}
+		if _, err := os.Stat(ran); err == nil {
+			t.Fatal("the command ran")
+		}
+		stoppedBy(t, "fail-closed refusal (exit 123)")
+	})
+	esc(t, "not-required-unavailable-degrades-and-says-so", func(t *testing.T) {
+		res, ran := run(t, func(p *sandbox.Profile) {
+			p.Required = []string{sandbox.MechUserNS, sandbox.MechMountNS, sandbox.MechPivotRoot}
+		}, sandbox.MechSeccomp)
+		if res.Refused {
+			t.Fatalf("refused: %s", res.RefusedReason)
+		}
+		if res.Mechanisms[sandbox.MechSeccomp].State != sandbox.Unavailable {
+			t.Fatalf("seccomp state = %s, want UNAVAILABLE", res.Mechanisms[sandbox.MechSeccomp].State)
+		}
+		if _, err := os.Stat(ran); err != nil {
+			t.Fatalf("the command should have run: %v", err)
+		}
+	})
+	esc(t, "cgroup-state-is-reported", func(t *testing.T) {
+		res, _ := run(t, nil)
+		m := res.Mechanisms[sandbox.MechCgroup]
+		if m.State != sandbox.Active && m.State != sandbox.Unavailable {
+			t.Fatalf("cgroup state = %s", m.State)
+		}
+		if m.State == sandbox.Unavailable {
+			found := false
+			for _, n := range res.Notes {
+				found = found || strings.Contains(n, "rlimits only")
+			}
+			if !found {
+				t.Fatalf("cgroup unavailable but the result does not say limits are rlimits-only: %v", res.Notes)
+			}
+		}
+		t.Logf("cgroup: %s %s", m.State, m.Detail)
+	})
+}

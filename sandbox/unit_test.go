@@ -1,0 +1,213 @@
+package sandbox
+
+import (
+	"encoding/binary"
+	"strings"
+	"testing"
+
+	"golang.org/x/sys/unix"
+)
+
+// Unit tests that need no kernel support: they always run.
+
+// evalFilter is a tiny classic-BPF interpreter, enough for the filter this
+// package builds (LD ABS, JEQ K, JSET K, RET K).
+func evalFilter(t *testing.T, prog []unix.SockFilter, nr, arch uint32, args [6]uint64) uint32 {
+	t.Helper()
+	data := make([]byte, 64)
+	binary.LittleEndian.PutUint32(data[0:], nr)
+	binary.LittleEndian.PutUint32(data[4:], arch)
+	for i, a := range args {
+		binary.LittleEndian.PutUint64(data[16+8*i:], a)
+	}
+	var acc uint32
+	for pc := 0; pc < len(prog); {
+		in := prog[pc]
+		pc++
+		switch in.Code {
+		case bpfLD | bpfW | bpfABS:
+			acc = binary.LittleEndian.Uint32(data[in.K:])
+		case bpfJMP | bpfJEQ | bpfK:
+			if acc == in.K {
+				pc += int(in.Jt)
+			} else {
+				pc += int(in.Jf)
+			}
+		case bpfJMP | bpfJST | bpfK:
+			if acc&in.K != 0 {
+				pc += int(in.Jt)
+			} else {
+				pc += int(in.Jf)
+			}
+		case bpfRET | bpfK:
+			return in.K
+		default:
+			t.Fatalf("unsupported opcode %#x at %d", in.Code, pc-1)
+		}
+	}
+	t.Fatal("filter ran off the end")
+	return 0
+}
+
+func TestFilterBothArchitectures(t *testing.T) {
+	const (
+		cloneThread = 0x7d0f00 // CLONE_VM|FS|FILES|SIGHAND|THREAD|SYSVSEM|SETTLS|PARENT_SETTID|CHILD_CLEARTID
+		sigchld     = 17
+		newUser     = 0x10000000
+		newNet      = 0x40000000
+		newNS       = 0x00020000
+	)
+	read := map[string]uint32{"x86_64": 0, "arm64": 63}
+	for _, a := range []archInfo{archAMD64, archARM64} {
+		t.Run(a.name, func(t *testing.T) {
+			prog, err := buildFilter(a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ev := func(nr, arch uint32, flags uint64) uint32 {
+				return evalFilter(t, prog, nr, arch, [6]uint64{flags})
+			}
+			eperm, enosys := errnoRet(unix.EPERM), errnoRet(unix.ENOSYS)
+			for _, n := range requiredDenied {
+				nr, ok := a.nr[n]
+				if !ok {
+					t.Errorf("%s: no syscall number for required deny %q", a.name, n)
+					continue
+				}
+				if got := ev(nr, a.audit, 0); got != eperm {
+					t.Errorf("%s: %s returns %#x, want EPERM %#x", a.name, n, got, eperm)
+				}
+			}
+			if got := ev(read[a.name], a.audit, 0); got != retAllow {
+				t.Errorf("read returns %#x, want ALLOW", got)
+			}
+			if got := ev(a.nr["clone3"], a.audit, 0); got != enosys {
+				t.Errorf("clone3 returns %#x, want ENOSYS", got)
+			}
+			clone := a.nr["clone"]
+			if got := ev(clone, a.audit, cloneThread); got != retAllow {
+				t.Errorf("clone(thread flags) returns %#x, want ALLOW", got)
+			}
+			if got := ev(clone, a.audit, sigchld); got != retAllow {
+				t.Errorf("clone(SIGCHLD) returns %#x, want ALLOW", got)
+			}
+			for _, f := range []uint64{newUser | sigchld, newNet, newNS | cloneThread} {
+				if got := ev(clone, a.audit, f); got != eperm {
+					t.Errorf("clone(flags %#x) returns %#x, want EPERM", f, got)
+				}
+			}
+			other := uint32(auditArchAarch64)
+			if a.audit == auditArchAarch64 {
+				other = auditArchX86_64
+			}
+			if got := ev(read[a.name], other, 0); got != retKillProcess {
+				t.Errorf("foreign architecture returns %#x, want KILL_PROCESS", got)
+			}
+			if a.x32 {
+				if got := ev(read[a.name]|x32Bit, a.audit, 0); got != retKillProcess {
+					t.Errorf("x32 syscall returns %#x, want KILL_PROCESS", got)
+				}
+			}
+		})
+	}
+}
+
+func TestSyscallTablesCoverDenyList(t *testing.T) {
+	for _, a := range []archInfo{archAMD64, archARM64} {
+		for _, n := range denyEPERM {
+			if _, ok := a.nr[n]; !ok && n != "iopl" && n != "ioperm" && n != "modify_ldt" {
+				t.Errorf("%s: deny-list name %q has no syscall number", a.name, n)
+			}
+		}
+	}
+}
+
+func TestProfileDefaults(t *testing.T) {
+	p := (&Profile{Version: 1, WorkDir: t.TempDir()}).WithDefaults()
+	if err := p.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	if p.Network != NetNone || p.Seccomp != SeccompDefault || p.TimeoutMS == 0 {
+		t.Fatalf("defaults not filled: %+v", p)
+	}
+	if len(p.Required) != len(DefaultRequired) {
+		t.Fatalf("required = %v, want the full default set", p.Required)
+	}
+	q := (&Profile{Version: 1, WorkDir: p.WorkDir, Disable: []string{MechSeccomp, MechNetNS}}).WithDefaults()
+	for _, r := range q.Required {
+		if r == MechSeccomp || r == MechNetNS {
+			t.Fatalf("disabled mechanism %s is still required", r)
+		}
+	}
+	none := (&Profile{Version: 1, WorkDir: p.WorkDir, Required: []string{}}).WithDefaults()
+	if len(none.Required) != 0 {
+		t.Fatalf("an explicit empty required list must stay empty, got %v", none.Required)
+	}
+}
+
+func TestProfileValidation(t *testing.T) {
+	dir := t.TempDir()
+	base := func() *Profile { return &Profile{Version: 1, WorkDir: dir} }
+	cases := []struct {
+		name string
+		mut  func(*Profile)
+		want string
+	}{
+		{"bad network", func(p *Profile) { p.Network = "host" }, "network"},
+		{"bad seccomp", func(p *Profile) { p.Seccomp = "allow-all" }, "seccomp"},
+		{"required and disabled", func(p *Profile) { p.Required = []string{MechSeccomp}; p.Disable = []string{MechSeccomp} }, "both required and disabled"},
+		{"unknown mechanism", func(p *Profile) { p.Required = []string{"magic"} }, "unknown mechanism"},
+		{"always-on", func(p *Profile) { p.Disable = []string{MechTimeoutKill} }, "always on"},
+		{"relative work dir", func(p *Profile) { p.WorkDir = "work" }, "absolute"},
+		{"reserved destination", func(p *Profile) { p.ExtraROBinds = []Bind{{Src: "/usr", Dst: "/proc/x"}} }, "reserved"},
+		{"bad env name", func(p *Profile) { p.Env.Allow = []string{"A=B"} }, "variable name"},
+		{"relative ro bind", func(p *Profile) { p.ROBinds = []string{"usr"} }, "absolute"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			p := base()
+			c.mut(p)
+			err := p.WithDefaults().Validate()
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want an error containing %q", err, c.want)
+			}
+		})
+	}
+	if _, err := ParseProfile([]byte(`{"version":1,"surprise":true}`)); err == nil {
+		t.Fatal("an unknown field must be rejected")
+	}
+}
+
+func TestOutputBudgetIsShared(t *testing.T) {
+	b := &budget{limit: 10}
+	so, se := &stream{b: b}, &stream{b: b}
+	so.Write([]byte("123456"))
+	se.Write([]byte("abcdefgh"))
+	if b.used != 10 || !b.wasTruncated() {
+		t.Fatalf("used=%d truncated=%v", b.used, b.wasTruncated())
+	}
+	if so.dropped || !se.dropped {
+		t.Fatalf("dropped: stdout=%v stderr=%v", so.dropped, se.dropped)
+	}
+	if got := so.String(); got != "123456" {
+		t.Fatalf("stdout %q", got)
+	}
+	if got := se.String(); !strings.HasPrefix(got, "abcd") || !strings.Contains(got, "output truncated at 10 bytes") {
+		t.Fatalf("stderr %q", got)
+	}
+}
+
+func TestBuildEnvInheritsNothingByDefault(t *testing.T) {
+	lookup := func(k string) (string, bool) { return "from-parent", true }
+	p := &Profile{Env: EnvPolicy{Set: map[string]string{"A": "1"}}}
+	for _, kv := range buildEnv(p, lookup) {
+		if strings.HasPrefix(kv, "SECRET") || strings.HasPrefix(kv, "USER=") {
+			t.Fatalf("unexpected variable %q", kv)
+		}
+	}
+	p.Env.Allow = []string{"B"}
+	env := strings.Join(buildEnv(p, lookup), "\n")
+	if !strings.Contains(env, "B=from-parent") || !strings.Contains(env, "A=1") || !strings.Contains(env, "PATH=") {
+		t.Fatalf("env = %q", env)
+	}
+}
