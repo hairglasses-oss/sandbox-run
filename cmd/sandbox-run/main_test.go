@@ -306,3 +306,66 @@ func TestCheckJSONHasEveryMechanism(t *testing.T) {
 		}
 	}
 }
+
+func TestDuplicateKeyAndRepeatedProfileAreExit125(t *testing.T) {
+	dir := t.TempDir()
+	dup := filepath.Join(dir, "dup.json")
+	one := filepath.Join(dir, "one.json")
+	os.WriteFile(dup, []byte(`{"version":1,"timeout_ms":1000,"timeout_ms":2000}`), 0o644)
+	os.WriteFile(one, []byte(`{"version":1}`), 0o644)
+	for _, sub := range []string{"run", "check"} {
+		args := func(extra ...string) []string {
+			a := append([]string{sub}, extra...)
+			if sub == "run" {
+				a = append(a, "--", "/usr/bin/true")
+			}
+			return a
+		}
+		code, _, errOut := invoke(t, args("--profile", dup, "--work", dir)...)
+		if code != sandbox.ExitError || !strings.Contains(errOut, `duplicate key "timeout_ms"`) {
+			t.Errorf("%s with a duplicate key: exit %d stderr %q, want %d and the key named", sub, code, errOut, sandbox.ExitError)
+		}
+		code, _, errOut = invoke(t, args("--profile", one, "--profile", one, "--work", dir)...)
+		if code != sandbox.ExitError || !strings.Contains(errOut, "--profile was given twice") {
+			t.Errorf("%s with --profile twice: exit %d stderr %q, want %d and a clear message", sub, code, errOut, sandbox.ExitError)
+		}
+	}
+}
+
+// The exit code alone is not proof of full isolation for a run made with
+// --allow-degraded: a command that fails keeps its own code, and a command
+// may itself exit 122. The result record is what says "degraded".
+func TestDegradedFlagIsInTheRecordWhenTheCommandFails(t *testing.T) {
+	requireUsable(t)
+	need(t, "/usr/bin/sh")
+	res := filepath.Join(t.TempDir(), "r.json")
+	code, _, _ := invoke(t, "run", "--work", t.TempDir(), "--disable", "seccomp", "--allow-degraded", "--result", res, "--", "/usr/bin/sh", "-c", "exit 3")
+	data, err := os.ReadFile(res)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if code != 3 || !strings.Contains(string(data), `"degraded": true`) {
+		t.Fatalf("exit %d, want the command's 3; record has degraded:true = %v", code, strings.Contains(string(data), `"degraded": true`))
+	}
+	// A command that exits 122 by itself is indistinguishable by code alone.
+	code, _, _ = invoke(t, "run", "--work", t.TempDir(), "--result", res, "--", "/usr/bin/sh", "-c", "exit 122")
+	data, _ = os.ReadFile(res)
+	if code != sandbox.ExitDegraded || !strings.Contains(string(data), `"degraded": false`) {
+		t.Fatalf("a full-isolation run whose command exits 122: exit %d, record %.80s", code, data)
+	}
+}
+
+// --allow-degraded permits weakening; "degraded" reports whether it
+// happened. A mechanism listed as optional that turns out ACTIVE is not
+// degraded, and the exit code is the command's.
+func TestAllowDegradedWithActiveOptionalMechanismIsNotDegraded(t *testing.T) {
+	requireUsable(t)
+	need(t, "/usr/bin/true")
+	dir := t.TempDir()
+	prof := filepath.Join(dir, "p.json")
+	os.WriteFile(prof, []byte(`{"version":1,"optional":["seccomp"]}`), 0o644)
+	code, errOut, r := resultOf(t, "--profile", prof, "--work", dir, "--allow-degraded", "--", "/usr/bin/true")
+	if code != 0 || errOut != "" || r.Degraded || r.Mechanisms[sandbox.MechSeccomp].State != sandbox.Active {
+		t.Fatalf("exit %d stderr %q degraded=%v seccomp=%+v, want 0, empty, false, ACTIVE", code, errOut, r.Degraded, r.Mechanisms[sandbox.MechSeccomp])
+	}
+}

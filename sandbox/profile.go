@@ -129,7 +129,17 @@ var (
 )
 
 // ParseProfile decodes a JSON profile and rejects unknown fields.
+//
+// A key that appears twice in one object is an error, because encoding/json
+// would silently keep the last one and a reader of the file would not know
+// which. Keys are matched the way encoding/json matches them, which is
+// case-insensitively ("Network" is "network"); two keys that differ only in
+// case are therefore also duplicates, except inside env.set, whose names are
+// environment variable names and are case-sensitive.
 func ParseProfile(data []byte) (*Profile, error) {
+	if err := checkDuplicateKeys(data); err != nil {
+		return nil, fmt.Errorf("profile: %w", err)
+	}
 	dec := json.NewDecoder(strings.NewReader(string(data)))
 	dec.DisallowUnknownFields()
 	var p Profile
@@ -387,4 +397,71 @@ func (p *Profile) SortedRequired() []string {
 	r := append([]string(nil), p.Required...)
 	sort.Strings(r)
 	return r
+}
+
+// checkDuplicateKeys walks the JSON tokens and reports the first object that
+// has the same key twice. Syntax errors are left to the real decoder.
+func checkDuplicateKeys(data []byte) error {
+	dec := json.NewDecoder(strings.NewReader(string(data)))
+	err := walkJSON(dec, "")
+	var dup *duplicateKeyError
+	if errors.As(err, &dup) {
+		return err
+	}
+	return nil
+}
+
+type duplicateKeyError struct{ key, path string }
+
+func (e *duplicateKeyError) Error() string {
+	where := "the top-level object"
+	if e.path != "" {
+		where = "the object at " + e.path
+	}
+	return fmt.Sprintf("duplicate key %q in %s (a key may appear once; keys are case-insensitive)", e.key, where)
+}
+
+func walkJSON(dec *json.Decoder, path string) error {
+	tok, err := dec.Token()
+	if err != nil {
+		return err
+	}
+	d, ok := tok.(json.Delim)
+	if !ok {
+		return nil
+	}
+	switch d {
+	case '{':
+		seen := map[string]bool{}
+		for dec.More() {
+			kt, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			key, _ := kt.(string)
+			id := strings.ToLower(key)
+			if path == "env.set" {
+				id = key
+			}
+			if seen[id] {
+				return &duplicateKeyError{key: key, path: path}
+			}
+			seen[id] = true
+			child := key
+			if path != "" {
+				child = path + "." + key
+			}
+			if err := walkJSON(dec, child); err != nil {
+				return err
+			}
+		}
+	case '[':
+		for dec.More() {
+			if err := walkJSON(dec, path+"[]"); err != nil {
+				return err
+			}
+		}
+	}
+	_, err = dec.Token()
+	return err
 }

@@ -303,6 +303,7 @@ var maskedProcFiles = []string{
 	"iomem", "ioports", "timer_list", "sched_debug", "latency_stats",
 	"vmallocinfo", "slabinfo", "config.gz", "sysrq-trigger",
 	"partitions", "diskstats", "loadavg", "uptime",
+	"stat", "vmstat", "interrupts", "softirqs", "schedstat", "zoneinfo", "buddyinfo", "swaps", "consoles",
 	"sys/kernel/core_pattern", "sys/kernel/random/boot_id",
 }
 

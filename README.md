@@ -72,6 +72,13 @@ Exit status of `run`, by who produces it:
 A run in which the command also failed keeps the command's code: 122 is only
 ever used in place of 0.
 
+**For a run made with `--allow-degraded`, the exit code alone is not proof of
+full isolation.** A degraded run whose command fails returns the command's own
+code, and a command may itself exit 122. A caller that allows degraded runs
+must read `degraded` (and `degraded_mechanisms`) in the result JSON
+(`--result FILE`); a run made without the flag cannot be degraded, because
+anything weaker than the full set is refused with 123.
+
 ## How it works
 
 The parent re-executes its own binary (`/proc/self/exe`) with
@@ -168,8 +175,13 @@ that `memory.max` stops the probe; it skips with a reason elsewhere.
 
 ## Profile reference
 
-A profile is one JSON object; unknown fields are an error. Every field is
-optional except `version`.
+A profile is one JSON object; unknown fields are an error, and so is a key that
+appears twice in one object (exit 125, with the key named). Keys are matched
+case-insensitively, as `encoding/json` does, so `Network` is `network` and two
+keys that differ only in case count as duplicates (inside `env.set`, whose
+names are environment variables, case is significant). `--profile` may be
+given once; a second one is exit 125. Every field is optional except
+`version`.
 
 | Field | Meaning | Default |
 |---|---|---|
@@ -209,7 +221,10 @@ record has `"degraded": true` and `degraded_mechanisms`, stderr gets one
 `sandbox-run: warning: degraded: MECHANISM is STATE (reason)` line per
 mechanism, and the exit status is 122 when the command itself exited 0 (the
 command's own non-zero status is kept). A caller that only checks the exit
-code therefore cannot mistake a degraded run for a fully isolated one.
+code therefore cannot mistake a degraded run for a fully isolated one. The
+flag permits weakening; `degraded` reports whether it happened. A mechanism
+listed as `optional` that turns out ACTIVE under `--allow-degraded` gives
+`"degraded": false` and exit 0.
 
 **Required, optional and disabled.** The default required set is every
 mechanism except `cgroup`. `required` can only add to it, so `"required": []`
@@ -321,16 +336,18 @@ message that the runner forbids unprivileged user namespaces.
 --work W -- /usr/bin/true` as 31 fresh processes after one warm-up and prints
 the median, p90, min and max of the wall-clock time from the shell's point of
 view, so it includes the namespaces, the root, seccomp, the exec and the
-teardown. The figure depends on host load: on the host above (32 hardware
-threads, 1-minute load average about 11.8 from other work) two runs gave the
-numbers below, and an independent check at a load average of about 50 measured
-a median near 29 ms, with no difference between builds. A quiet host would
-likely do better:
+teardown. The figure depends on host load. On the host above (32 hardware
+threads) three runs gave the numbers below; the third was taken at the final
+head with a 1-minute load average of 47.9 from other work, and an independent
+check at a load average of about 50 measured a median near 29 ms, so these
+numbers are not a property of the build alone. A quiet host would likely do
+better:
 
-| Run | n | median | p90 | min | max |
-|---|---|---|---|---|---|
-| 1 | 31 | 12.28 ms | 15.14 ms | 9.77 ms | 25.36 ms |
-| 2 | 31 | 12.01 ms | 13.90 ms | 10.16 ms | 25.50 ms |
+| Run | n | load avg (1 min) | median | p90 | min | max |
+|---|---|---|---|---|---|---|
+| 1 | 31 | about 11.8 | 12.28 ms | 15.14 ms | 9.77 ms | 25.36 ms |
+| 2 | 31 | about 11.8 | 12.01 ms | 13.90 ms | 10.16 ms | 25.50 ms |
+| 3 (final head) | 31 | 47.92 | 15.53 ms | 17.96 ms | 11.39 ms | 19.56 ms |
 
 This is a measurement of one trivial command on one machine, not a
 benchmark of throughput or of overhead on a real workload.
@@ -367,21 +384,42 @@ benchmark of throughput or of overhead on a real workload.
   read empty): `cmdline`, `kallsyms`, `kcore`, `kmsg`, `keys`, `key-users`,
   `modules`, `iomem`, `ioports`, `timer_list`, `sched_debug`, `latency_stats`,
   `vmallocinfo`, `slabinfo`, `config.gz`, `sysrq-trigger`, `partitions`,
-  `diskstats`, `loadavg`, `uptime`, `sys/kernel/core_pattern` and
-  `sys/kernel/random/boot_id` (a stable host fingerprint). If a mask cannot be
-  applied the result record has `proc_mask` with state UNAVAILABLE and the
-  names, and stderr gets a `warning: proc_mask` line; the run still goes ahead
-  because the files are information, not a way out. What stays readable, and
-  why: `/proc/self/mountinfo`, `/proc/self/mountstats`, `/proc/self/cgroup`
-  and `/proc/mounts` (a symlink into `/proc/self`) show host paths, and cannot
-  be masked with one bind mount because they are per process; `/proc/version`,
-  `/proc/cpuinfo` and `/proc/meminfo` show the kernel and the machine, and are
-  kept because language runtimes size themselves from them (a test asserts the
-  last three stay readable); `/proc/net`, `/proc/sys` (other than the two
-  files above) and the per-process directories of the sandbox's own PID
-  namespace are the sandbox's own view. `TestCommonToolsStillRun` and
-  `TestGoTestRunsInsideTheSandbox` show that ls, id, find, stat, date, sort,
-  cat, sh, git and `go test` still run with these masks.
+  `diskstats`, `loadavg`, `uptime`, `stat` (its `btime` line is a boot
+  fingerprint like `boot_id`), `vmstat`, `interrupts`, `softirqs`,
+  `schedstat`, `zoneinfo`, `buddyinfo`, `swaps`, `consoles`,
+  `sys/kernel/core_pattern` and `sys/kernel/random/boot_id` (a stable host
+  fingerprint). If a mask cannot be applied the result record has `proc_mask`
+  with state UNAVAILABLE and the names, and stderr gets a `warning: proc_mask`
+  line; the run still goes ahead because the files are information, not a way
+  out.
+
+  **Tools the masks break.** `uptime` fails with "Cannot get system uptime"
+  (it reads `/proc/uptime`), and `vmstat` fails with "Unable to create vmstat
+  structure" (it reads `/proc/stat` and `/proc/vmstat`). `top` runs but has no
+  boot-relative or CPU-time figures. `ps`, `free`, `ls`, `id`, `find`, `stat`,
+  `date`, `sort`, `cat`, `sh`, `git` and `go test` were run inside the sandbox
+  with every mask in force and work (`TestCommonToolsStillRun`,
+  `TestGoTestRunsInsideTheSandbox`); `/proc/stat` is masked because they do.
+
+  **What stays readable, complete for this host (kernel 7.3.10).** Host-wide
+  files, readable and not masked: `/proc/filesystems`, `/proc/devices`,
+  `/proc/misc`, `/proc/crypto`, `/proc/cgroups`, `/proc/dma`,
+  `/proc/execdomains`, `/proc/fb`, `/proc/tty/drivers`, `/proc/tty/ldiscs`,
+  `/proc/driver/rtc`, `/proc/driver/nvram`, `/proc/irq/default_smp_affinity`,
+  `/proc/scsi/device_info`, `/proc/asound/*` (sound cards, when present),
+  `/proc/pressure/{cpu,io,irq,memory}` (pressure-stall figures of the host),
+  and the host's sysctl tree under `/proc/sys` except the two files above
+  (read-only; the `net`, hostname and IPC entries are the sandbox's own
+  namespaces). `/proc/version`, `/proc/cpuinfo` and `/proc/meminfo` show the
+  kernel and the machine and are kept on purpose, because language runtimes
+  size themselves from them. These per-process files show host paths and
+  cannot be masked with one bind mount: `/proc/self/mountinfo`,
+  `/proc/self/mountstats`, `/proc/self/cgroup` and `/proc/mounts` (a symlink
+  into `/proc/self`). `/proc/net/*` and `/proc/sysvipc/*` are the sandbox's own
+  network and IPC namespaces. A test asserts the first group stays readable, so
+  this list and the code cannot drift apart silently; directories other than
+  those named were checked one level down on this host only, and a different
+  kernel or hardware may expose more.
 - **Symlinks in the work directory.** A symlink created inside `/work`
   resolves on the *host* afterwards, where its target is whatever the host path
   says. A host program that reads the work directory after the run must not

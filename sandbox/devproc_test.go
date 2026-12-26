@@ -46,7 +46,7 @@ func probeDevProc() {
 		}
 		out("dev_flags=%s", strings.Join(sortedStrings(flags), ","))
 	}
-	for _, p := range []string{"/proc/cmdline", "/proc/kallsyms", "/proc/kmsg", "/proc/modules", "/proc/keys", "/proc/version", "/proc/partitions", "/proc/diskstats", "/proc/loadavg", "/proc/uptime", "/proc/sys/kernel/core_pattern", "/proc/sys/kernel/random/boot_id", "/proc/cpuinfo", "/proc/meminfo"} {
+	for _, p := range []string{"/proc/cmdline", "/proc/kallsyms", "/proc/kmsg", "/proc/modules", "/proc/keys", "/proc/version", "/proc/partitions", "/proc/diskstats", "/proc/loadavg", "/proc/uptime", "/proc/sys/kernel/core_pattern", "/proc/sys/kernel/random/boot_id", "/proc/cpuinfo", "/proc/meminfo", "/proc/stat", "/proc/vmstat", "/proc/interrupts", "/proc/softirqs", "/proc/schedstat", "/proc/zoneinfo", "/proc/buddyinfo", "/proc/swaps", "/proc/consoles", "/proc/filesystems", "/proc/devices", "/proc/misc", "/proc/crypto", "/proc/cgroups", "/proc/tty/drivers"} {
 		data, err := os.ReadFile(p)
 		out("proc:%s=%s:%d", p, errName(err), len(data))
 	}
@@ -116,14 +116,25 @@ var maskedForTest = []string{
 	"/proc/cmdline", "/proc/kallsyms", "/proc/partitions", "/proc/diskstats",
 	"/proc/loadavg", "/proc/uptime", "/proc/sys/kernel/core_pattern",
 	"/proc/sys/kernel/random/boot_id",
+	"/proc/stat", "/proc/vmstat", "/proc/interrupts", "/proc/softirqs",
+	"/proc/schedstat", "/proc/zoneinfo", "/proc/buddyinfo", "/proc/swaps",
+	"/proc/consoles",
+}
+
+// readableHostWide are host-wide files that stay readable on purpose or
+// because one bind mount cannot hide them. The README lists exactly these;
+// the test fails if one becomes unreadable (then the README is out of date).
+var readableHostWide = []string{
+	"/proc/filesystems", "/proc/devices", "/proc/misc", "/proc/crypto",
+	"/proc/cgroups", "/proc/tty/drivers",
 }
 
 func TestProcFilesKeptForRuntimesStayReadable(t *testing.T) {
 	requireSandbox(t)
 	_, kv := runProbe(t, "devproc", nil, nil)
-	for _, p := range []string{"/proc/cpuinfo", "/proc/meminfo", "/proc/version"} {
+	for _, p := range append([]string{"/proc/cpuinfo", "/proc/meminfo", "/proc/version"}, readableHostWide...) {
 		if v := kv["proc:"+p]; !strings.HasPrefix(v, "ok:") || v == "ok:0" {
-			t.Errorf("%s reads %q, want readable content (kept on purpose)", p, v)
+			t.Errorf("%s reads %q, want readable content (kept on purpose or unmaskable; the README names it)", p, v)
 		}
 	}
 }

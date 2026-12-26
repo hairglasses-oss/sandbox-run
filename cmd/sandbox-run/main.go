@@ -38,6 +38,21 @@ Only cgroup may be weakened by a profile alone. Listing any other mechanism in
 "optional" or "disable" (or seccomp "none", or --disable) needs --allow-degraded.
 `
 
+// onceFlag is a string flag that may be given only once.
+type onceFlag struct {
+	val string
+	set bool
+}
+
+func (o *onceFlag) String() string { return o.val }
+func (o *onceFlag) Set(v string) error {
+	if o.set {
+		return fmt.Errorf("--profile was given twice (%q, then %q); give one profile", o.val, v)
+	}
+	o.val, o.set = v, true
+	return nil
+}
+
 type listFlag []string
 
 func (l *listFlag) String() string     { return strings.Join(*l, ",") }
@@ -82,7 +97,8 @@ func loadProfile(path, work string) (*sandbox.Profile, error) {
 func cmdRun(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("run", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	profile := fs.String("profile", "", "profile file (JSON); default is the built-in default profile")
+	var profile onceFlag
+	fs.Var(&profile, "profile", "profile file (JSON); default is the built-in default profile; may be given once")
 	work := fs.String("work", "", "host directory bound read-write at /work (overrides work_dir)")
 	result := fs.String("result", "", "write the JSON result record to this file")
 	timeout := fs.Int64("timeout-ms", 0, "wall-clock timeout in milliseconds (overrides the profile)")
@@ -98,7 +114,7 @@ func cmdRun(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "sandbox-run: no command given (put it after --)")
 		return sandbox.ExitError
 	}
-	p, err := loadProfile(*profile, *work)
+	p, err := loadProfile(profile.val, *work)
 	if err != nil {
 		fmt.Fprintln(stderr, "sandbox-run:", err)
 		return sandbox.ExitError
@@ -173,7 +189,8 @@ func unknownMechanisms(res *sandbox.Result) []string {
 func cmdCheck(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
-	profile := fs.String("profile", "", "profile file (JSON)")
+	var profile onceFlag
+	fs.Var(&profile, "profile", "profile file (JSON); may be given once")
 	work := fs.String("work", "", "work directory (default: a temporary one)")
 	asJSON := fs.Bool("json", false, "print the full result record as JSON")
 	allow := fs.Bool("allow-degraded", false, "allow a profile to weaken any mechanism other than cgroup")
@@ -189,7 +206,7 @@ func cmdCheck(args []string, stdout, stderr io.Writer) int {
 		defer os.Remove(dir)
 		*work = dir
 	}
-	p, err := loadProfile(*profile, *work)
+	p, err := loadProfile(profile.val, *work)
 	if err != nil {
 		fmt.Fprintln(stderr, "sandbox-run:", err)
 		return sandbox.ExitError

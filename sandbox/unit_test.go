@@ -367,3 +367,30 @@ func TestDegradedExitCode(t *testing.T) {
 		}
 	}
 }
+
+func TestDuplicateJSONKeysAreRejected(t *testing.T) {
+	bad := map[string]string{
+		"top level":           `{"version":1,"network":"none","network":"loopback-only"}`,
+		"case-insensitive":    `{"version":1,"network":"none","Network":"loopback-only"}`,
+		"nested":              `{"version":1,"limits":{"cpu_seconds":1,"cpu_seconds":2}}`,
+		"inside an array":     `{"version":1,"extra_ro_binds":[{"src":"/a","src":"/b","dst":"/x"}]}`,
+		"required twice":      `{"version":1,"required":["seccomp"],"required":[]}`,
+		"env.set exact twice": `{"version":1,"env":{"set":{"A":"1","A":"2"}}}`,
+	}
+	for name, doc := range bad {
+		_, err := ParseProfile([]byte(doc))
+		if err == nil || !strings.Contains(err.Error(), "duplicate key") {
+			t.Errorf("%s: err = %v, want a duplicate key error", name, err)
+		}
+	}
+	good := map[string]string{
+		"env names differ by case": `{"version":1,"env":{"set":{"Path":"1","PATH":"2"}}}`,
+		"same key in two objects":  `{"version":1,"limits":{"cpu_seconds":1},"extra_ro_binds":[{"src":"/a","dst":"/x"},{"src":"/b","dst":"/y"}]}`,
+		"case-insensitive match":   `{"VERSION":1,"Network":"none"}`,
+	}
+	for name, doc := range good {
+		if _, err := ParseProfile([]byte(doc)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+}

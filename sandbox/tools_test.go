@@ -23,6 +23,8 @@ func TestCommonToolsStillRun(t *testing.T) {
 		{"/usr/bin/sort", "/dev/null"},
 		{"/usr/bin/cat", "/proc/self/status"},
 		{"/usr/bin/sh", "-c", "echo a | sort | cat >/work/out && cat /work/out"},
+		{"/usr/bin/ps", "-e"},
+		{"/usr/bin/free"},
 		{"/usr/bin/git", "--version"},
 		{"/usr/bin/sh", "-c", "cd /work && git init -q r && cd r && git status --short && echo ok"},
 		{"/usr/bin/go", "version"},
