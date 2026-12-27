@@ -41,7 +41,7 @@ the mechanisms in this repository inside it.
 
 ## Quickstart
 
-Requires Go 1.24 or newer (the version in `go.mod`, which CI also uses) and
+Requires Go 1.26 or newer (the version in `go.mod`, which CI also uses) and
 Linux with unprivileged user namespaces.
 
 ```sh
@@ -295,7 +295,8 @@ skips with the kernel's reason, never fails and never passes vacuously.
 
 Run on Linux 7.3.10 x86_64 (an unprivileged user, user namespaces allowed, no
 delegated cgroup controllers). It was built with Go 1.27.5; the module
-requires Go 1.24, and that toolchain was not available here to test with.
+requires Go 1.26, and CI runs the same suite on the release named on the
+`toolchain` line of `go.mod`.
 
 | Test | Mechanism that stops it | Blocked | Red control (mechanism off) |
 |---|---|---|---|
