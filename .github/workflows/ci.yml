@@ -15,7 +15,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          # One source of truth for the Go version: go.mod.
+          # One source of truth for the Go version: go.mod (its toolchain line
+          # names the patched release CI installs).
           go-version-file: go.mod
       - name: allow unprivileged user namespaces
         # Recent Ubuntu runners restrict them through AppArmor. The escape
