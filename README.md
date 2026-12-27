@@ -2,7 +2,7 @@
 
 `sandbox-run` runs one untrusted command for an AI agent with defense in depth
 on a stock Linux kernel, without root. It is a Go command and a Go package
-(`github.com/hairglasses-studio/sandbox-run/sandbox`) that use only the
+(`github.com/hairglasses-oss/sandbox-run/sandbox`) that use only the
 standard library and `golang.org/x/sys/unix`.
 
 It is small on purpose: about 2,700 lines of library code, one mechanism per

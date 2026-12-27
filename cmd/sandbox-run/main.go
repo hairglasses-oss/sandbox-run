@@ -10,7 +10,7 @@ import (
 	"os"
 	"strings"
 
-	"github.com/hairglasses-studio/sandbox-run/sandbox"
+	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
 
 func main() {

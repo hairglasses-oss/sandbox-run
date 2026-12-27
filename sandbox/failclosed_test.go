@@ -7,7 +7,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hairglasses-studio/sandbox-run/sandbox"
+	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
 
 func osKill(pid int) error { return syscall.Kill(pid, syscall.SIGKILL) }

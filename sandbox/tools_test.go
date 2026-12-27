@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/hairglasses-studio/sandbox-run/sandbox"
+	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
 
 // TestCommonToolsStillRun runs everyday programs under the default profile

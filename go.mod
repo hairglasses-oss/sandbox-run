@@ -1,4 +1,4 @@
-module github.com/hairglasses-studio/sandbox-run
+module github.com/hairglasses-oss/sandbox-run
 
 go 1.24.0
 

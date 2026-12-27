@@ -5,7 +5,7 @@ import (
 	"syscall"
 	"testing"
 
-	"github.com/hairglasses-studio/sandbox-run/sandbox"
+	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
 
 // probeSharedMap maps PROBE_MB megabytes of shared anonymous memory and

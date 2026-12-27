@@ -9,7 +9,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/hairglasses-studio/sandbox-run/sandbox"
+	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
 
 // TestMain does three jobs. The test binary is the in-sandbox init (see
