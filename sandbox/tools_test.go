@@ -3,10 +3,61 @@ package sandbox_test
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
+
+// visibleInDefaultView reports whether path, with every link followed, lies
+// under a directory the default profile binds. A name under /usr/bin that is a
+// link to a toolchain kept elsewhere exists on the host and is missing inside
+// the sandbox; that is the host's layout, not a sandbox failure.
+func visibleInDefaultView(path string) bool {
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	for _, root := range sandbox.DefaultROBinds {
+		r, err := filepath.EvalSymlinks(root)
+		if err != nil {
+			continue
+		}
+		if real == r || strings.HasPrefix(real, r+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func TestVisibleInDefaultView(t *testing.T) {
+	dir := t.TempDir()
+	inside := filepath.Join(dir, "inside")
+	if err := os.Symlink("/usr/bin/ls", inside); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(dir, "tool")
+	if err := os.WriteFile(target, []byte("x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(dir, "outside")
+	if err := os.Symlink(target, outside); err != nil {
+		t.Fatal(err)
+	}
+	dangling := filepath.Join(dir, "dangling")
+	if err := os.Symlink(filepath.Join(dir, "absent"), dangling); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat("/usr/bin/ls"); err == nil && !visibleInDefaultView(inside) {
+		t.Error("a link to /usr/bin/ls reads as not visible")
+	}
+	if visibleInDefaultView(outside) {
+		t.Error("a link to a file outside the bound directories reads as visible")
+	}
+	if visibleInDefaultView(dangling) {
+		t.Error("a dangling link reads as visible")
+	}
+}
 
 // TestCommonToolsStillRun runs everyday programs under the default profile
 // (system directories bound read-only, the whole deny-list in force). It is
@@ -31,7 +82,7 @@ func TestCommonToolsStillRun(t *testing.T) {
 	}
 	ran := 0
 	for _, argv := range cases {
-		if _, err := os.Stat(argv[0]); err != nil {
+		if !visibleInDefaultView(argv[0]) {
 			continue
 		}
 		ran++
@@ -59,8 +110,8 @@ func TestCommonToolsStillRun(t *testing.T) {
 // toolchains working.
 func TestGoTestRunsInsideTheSandbox(t *testing.T) {
 	requireSandbox(t)
-	if _, err := os.Stat("/usr/bin/go"); err != nil {
-		skipf(t, "no /usr/bin/go on this host")
+	if !visibleInDefaultView("/usr/bin/go") {
+		skipf(t, "/usr/bin/go is absent, or is a link to a toolchain outside the directories the default profile binds")
 	}
 	dir := t.TempDir()
 	for name, body := range map[string]string{
