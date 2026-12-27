@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hairglasses-studio/sandbox-run/sandbox"
+	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
 
 // Escape tests. Each one runs a small probe inside the sandbox, asserts that

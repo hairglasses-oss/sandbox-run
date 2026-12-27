@@ -8,7 +8,7 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/hairglasses-studio/sandbox-run/sandbox"
+	"github.com/hairglasses-oss/sandbox-run/sandbox"
 )
 
 func TestMain(m *testing.M) {
