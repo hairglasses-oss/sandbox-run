@@ -21,6 +21,13 @@ jobs:
         # Recent Ubuntu runners restrict them through AppArmor. The escape
         # suite needs them; without them it would only skip.
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: put the Go toolchain where the sandbox can see it
+        # setup-go installs Go outside /usr, and the default profile binds only
+        # the system directories. Without this copy the two tests that run Go
+        # inside the sandbox would skip on a hosted runner.
+        run: |
+          sudo cp -a "$(go env GOROOT)" /usr/local/go-ci
+          sudo ln -sf /usr/local/go-ci/bin/go /usr/bin/go
       - name: vet
         run: go vet ./...
       - name: format
