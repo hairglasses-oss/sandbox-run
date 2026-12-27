@@ -31,5 +31,11 @@ jobs:
         # unprivileged user namespaces cannot turn this job green.
         env:
           SANDBOX_TEST_REQUIRE_RUN: "1"
-        run: go test ./... -count=1 -v 2>&1 | grep -E '^(escape suite:|ok|FAIL|--- FAIL)'
+        run: go test ./... -count=1 -v 2>&1 | tee test.log | grep -E '^(escape suite:|ok|FAIL|--- FAIL)'
+        shell: bash
+      - name: show failures
+        # The step above prints a summary only. On a failure, print each
+        # failing test with its output so the cause is in the job log.
+        if: failure()
+        run: grep -n -E -B2 -A25 '^\s*--- FAIL|^panic:' test.log | head -300 || true
         shell: bash
